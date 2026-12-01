@@ -67,8 +67,8 @@ android {
         // 531: comments overlay predictive back — edge/gesture back matches toolbar X
         // 534: like tap bindFlipSafeClickTarget, feed edge hydrate no-op, video/share prod parity, ads layout
         // 535: dev release rebuild (534 APK already fresh in Downloads)
-        versionCode 535
-        versionName "3.42.72"
+        versionCode 537
+        versionName "3.42.74"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         renderscriptTargetApi 33
         renderscriptSupportModeEnabled true
