@@ -64,8 +64,11 @@ android {
         // 527: empty CF/public feed national geo (TE) + never end-only FlipView
         // after CF→List miss; black-ad strip-before-paint retained from 526.
         // legacy-flip-test: HomePage+FlipperAdapter from 303c32b3 on current deps
-        versionCode 529
-        versionName "3.42.66-legacy-flip-test"
+        // 531: comments overlay predictive back — edge/gesture back matches toolbar X
+        // 534: like tap bindFlipSafeClickTarget, feed edge hydrate no-op, video/share prod parity, ads layout
+        // 535: dev release rebuild (534 APK already fresh in Downloads)
+        versionCode 535
+        versionName "3.42.72"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         renderscriptTargetApi 33
         renderscriptSupportModeEnabled true
@@ -107,11 +110,13 @@ android {
             proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
             proguardFiles 'proguard-rules.pro'
             buildConfigField "String", "API_BASE_URL", "\"https://anynewsdevelopmentapi.anynews.co.in/\""
-            // Phase 1: POST /app/v3/views/batch (dev panel + local testing)
-            buildConfigField "boolean", "IMPRESSIONS_SERVER_BATCH_ENABLED", "true"
+            // Dev debug: Firebase post_view on flip (no /views/batch). release stays batch until prod promote.
+            buildConfigField "boolean", "IMPRESSIONS_SERVER_BATCH_ENABLED", "false"
             buildConfigField "boolean", "PUBLIC_EDGE_TELEMETRY", "true"
             buildConfigField "boolean", "EDGE_DEBUG_HUD", "true"
             buildConfigField "boolean", "DEV_EDGE_HUD", "true"
+            // Dev: skip all POST /app/v3/session (open/close/heartbeat); keep local sessionId for views batch.
+            buildConfigField "boolean", "SESSION_NETWORK_DISABLED", "true"
         }
         release {
 // 3999 0336 2591    155115
@@ -128,6 +133,8 @@ android {
             // Dev API release (legacy-flip-test): HUD on. Set EDGE_DEBUG_HUD + DEV_EDGE_HUD false before prod promote.
             buildConfigField "boolean", "EDGE_DEBUG_HUD", "true"
             buildConfigField "boolean", "DEV_EDGE_HUD", "true"
+            // legacy-flip-test → dev API: no session traffic. Set false before prod promote.
+            buildConfigField "boolean", "SESSION_NETWORK_DISABLED", "true"
             ndk {
                 debugSymbolLevel 'FULL'
             }
