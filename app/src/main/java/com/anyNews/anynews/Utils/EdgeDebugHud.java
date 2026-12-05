@@ -5,6 +5,7 @@ import android.graphics.Color;
 import android.graphics.Typeface;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.View;
@@ -43,6 +44,7 @@ public final class EdgeDebugHud {
 
     private static final int MAX_LINES = 8;
     private static final int COLOR_NORMAL = Color.parseColor("#E8F4FF");
+    private static final int COLOR_EDGE_HIT = Color.parseColor("#3DDC84");
     private static final int COLOR_WARNING = Color.parseColor("#FFB020");
     private static final int COLOR_ORIGIN = Color.parseColor("#FF5555");
 
@@ -54,6 +56,11 @@ public final class EdgeDebugHud {
     @Nullable private static LinearLayout linesContainer;
     @Nullable private static String stagedFeedSource;
     @Nullable private static HudTone stagedFeedTone;
+
+  /** Suppress duplicate AdMob HUD lines for the same seat within one settle window. */
+  private static final long AD_HUD_DEDUPE_MS = 4_000L;
+  @Nullable private static String lastAdHudDedupeKey;
+  private static long lastAdHudDedupeAtUptimeMs;
 
     private EdgeDebugHud() {
     }
@@ -72,6 +79,83 @@ public final class EdgeDebugHud {
                     ensureOverlay(activity);
                     render();
                 });
+    }
+
+    public static void attach(@NonNull Activity activity, @Nullable ViewGroup host) {
+        attach(activity);
+    }
+
+    public static void logAdEvent(@Nullable String line) {
+        if (!isEnabled() || TextUtils.isEmpty(line)) {
+            return;
+        }
+        if (shouldSkipDuplicateAdHudLine(line)) {
+            return;
+        }
+        enqueue(line, HudTone.NORMAL);
+    }
+
+    private static boolean shouldSkipDuplicateAdHudLine(@NonNull String line) {
+        if (!line.startsWith("AdMob ") && !line.startsWith("Facebook ")) {
+            return false;
+        }
+        String key = line;
+        int reqIdx = line.indexOf("reqPos=");
+        if (reqIdx >= 0) {
+            int end = reqIdx + "reqPos=".length();
+            while (end < line.length()) {
+                char c = line.charAt(end);
+                if (c < '0' || c > '9') {
+                    break;
+                }
+                end++;
+            }
+            if (end > reqIdx + "reqPos=".length()) {
+                key = line.substring(0, reqIdx) + "reqPos="
+                        + line.substring(reqIdx + "reqPos=".length(), end);
+            }
+        }
+        long now = SystemClock.uptimeMillis();
+        if (key.equals(lastAdHudDedupeKey)
+                && (now - lastAdHudDedupeAtUptimeMs) < AD_HUD_DEDUPE_MS) {
+            return true;
+        }
+        lastAdHudDedupeKey = key;
+        lastAdHudDedupeAtUptimeMs = now;
+        return false;
+    }
+
+    public static void notifyR2FeedGet(@Nullable String url, @Nullable okhttp3.Headers headers) {
+        if (!isEnabled() || TextUtils.isEmpty(url)) {
+            return;
+        }
+        String cf = firstHeader(headers, "CF-Cache-Status", "cf-cache-status");
+        String ageSuffix = formatAgeSuffix(headers);
+        String msg =
+                TextUtils.isEmpty(cf)
+                        ? "R2 GET " + url + ageSuffix
+                        : "R2 GET " + cf.trim().toUpperCase(Locale.US) + ageSuffix + " " + url;
+        enqueue(msg, toneForCfCacheStatus(cf));
+    }
+
+    @NonNull
+    public static String buildR2FeedSourceLabel(@Nullable String cfCacheStatus) {
+        return buildR2FeedSourceLabel(cfCacheStatus, null);
+    }
+
+    @NonNull
+    public static String buildR2FeedSourceLabel(
+            @Nullable String cfCacheStatus, @Nullable Headers headers) {
+        String label;
+        if (TextUtils.isEmpty(cfCacheStatus)) {
+            label = "Feed: R2 CDN";
+        } else {
+            label =
+                    "Feed: R2 CDN ("
+                            + cfCacheStatus.trim().toUpperCase(Locale.US)
+                            + ")";
+        }
+        return label + formatAgeSuffix(headers);
     }
 
     public static void detach(@Nullable Activity activity) {
@@ -112,7 +196,7 @@ public final class EdgeDebugHud {
             }
             Headers headers = response != null ? response.headers() : request.headers();
             String method = request.method();
-            HttpLine built = buildHttpLine(path, method, headers);
+            HttpLine built = buildHttpLine(url, path, method, headers);
             enqueue(built.text, built.tone);
         } catch (Exception ignored) {
         }
@@ -347,18 +431,62 @@ public final class EdgeDebugHud {
 
     @NonNull
     private static HttpLine buildHttpLine(
-            @NonNull String path, @NonNull String method, @Nullable Headers headers) {
+            @NonNull HttpUrl url,
+            @NonNull String path,
+            @NonNull String method,
+            @Nullable Headers headers) {
         String shortPath = shortenPath(path);
-        String served = resolveServedBy(path, method, headers);
+        String served = resolveServedBy(path, method, headers, url);
         String text = shortPath + " · served by: " + served;
-        HudTone tone = toneForHttp(path, method, headers, served);
+        HudTone tone = toneForHttp(url, path, method, headers, served);
         return new HttpLine(text, tone);
     }
 
     @NonNull
     private static String resolveServedBy(
             @NonNull String path, @NonNull String method, @Nullable Headers headers) {
+        return resolveServedBy(path, method, headers, null);
+    }
+
+    @NonNull
+    private static String resolveServedBy(
+            @NonNull String path,
+            @NonNull String method,
+            @Nullable Headers headers,
+            @Nullable HttpUrl url) {
+        if (url != null && isViewsBatchWorkerHost(url.host())) {
+            return "Worker (" + url.host() + ")";
+        }
         String lower = path.toLowerCase(Locale.US);
+        if ("POST".equalsIgnoreCase(method) && lower.contains("views/batch")) {
+            String ingest = firstHeader(headers, "X-Views-Ingest", "x-views-ingest");
+            if ("redis".equalsIgnoreCase(ingest)) {
+                if (url != null) {
+                    return "Redis (via Origin · " + url.host() + ")";
+                }
+                return "Redis (via Origin)";
+            }
+            if ("mongo".equalsIgnoreCase(ingest)) {
+                if (url != null) {
+                    return "Mongo (via Origin · " + url.host() + ")";
+                }
+                return "Mongo (via Origin)";
+            }
+            if (url != null && isViewsBatchWorkerHost(url.host())) {
+                return "Worker (" + url.host() + ")";
+            }
+            String workerBase = BuildConfig.VIEWS_BATCH_BASE_URL;
+            if (!TextUtils.isEmpty(workerBase)) {
+                HttpUrl worker = HttpUrl.parse(workerBase.trim());
+                if (worker != null) {
+                    return "Worker (" + worker.host() + ")";
+                }
+            }
+            if (url != null) {
+                return "Origin (" + url.host() + ")";
+            }
+            return "Origin (API)";
+        }
         if ("POST".equalsIgnoreCase(method) && lower.contains("list_all_articles")) {
             return "List POST";
         }
@@ -382,20 +510,35 @@ public final class EdgeDebugHud {
 
     @NonNull
     private static HudTone toneForHttp(
+            @NonNull HttpUrl url,
             @NonNull String path,
             @NonNull String method,
             @Nullable Headers headers,
             @NonNull String served) {
+        String host = url.host();
         String lower = path.toLowerCase(Locale.US);
         if ("POST".equalsIgnoreCase(method) && lower.contains("list_all_articles")) {
             return HudTone.ORIGIN;
         }
-        if (served.contains("Redis") || served.contains("Mongo") || served.contains("List POST")) {
+        if (served.contains("Redis")
+                || served.contains("Mongo")
+                || served.contains("List POST")
+                || served.startsWith("Origin")) {
             return HudTone.ORIGIN;
+        }
+        if (served.startsWith("Worker")) {
+            return HudTone.EDGE_HIT;
+        }
+        if (isAdminApi(path, host)) {
+            return HudTone.NORMAL;
+        }
+        if (isR2FeedHost(host)) {
+            return toneForCfCacheStatus(
+                    firstHeader(headers, "CF-Cache-Status", "cf-cache-status"));
         }
         String cf = firstHeader(headers, "CF-Cache-Status", "cf-cache-status");
         if ("HIT".equalsIgnoreCase(cf)) {
-            return HudTone.NORMAL;
+            return HudTone.EDGE_HIT;
         }
         if ("MISS".equalsIgnoreCase(cf) || served.contains("(MISS)")) {
             return HudTone.WARNING;
@@ -403,19 +546,80 @@ public final class EdgeDebugHud {
         if ("POST".equalsIgnoreCase(method) && lower.contains("list")) {
             return HudTone.ORIGIN;
         }
-        return HudTone.NORMAL;
+        return HudTone.ORIGIN;
     }
 
     @NonNull
     private static HudTone toneForFeedLabel(@NonNull String label) {
         String l = label.toLowerCase(Locale.US);
-        if (l.contains("list post") || l.contains("redis") || l.contains("mongo")) {
+        if (l.contains("list post") || l.contains("redis") || l.contains("mongo") || l.contains("server")) {
             return HudTone.ORIGIN;
+        }
+        if (l.contains("r2")) {
+            if (l.contains("hit")) {
+                return HudTone.EDGE_HIT;
+            }
+            if (l.contains("dynamic")) {
+                return HudTone.ORIGIN;
+            }
+            if (l.contains("miss") || l.contains("bypass")) {
+                return HudTone.WARNING;
+            }
+            return HudTone.NORMAL;
+        }
+        if (l.contains("cloudflare") && l.contains("hit")) {
+            return HudTone.EDGE_HIT;
         }
         if (l.contains("miss")) {
             return HudTone.WARNING;
         }
-        return HudTone.NORMAL;
+        return HudTone.ORIGIN;
+    }
+
+    private static boolean isViewsBatchWorkerHost(@Nullable String host) {
+        if (TextUtils.isEmpty(host)) {
+            return false;
+        }
+        String h = host.toLowerCase(Locale.US);
+        if (h.contains("workers.dev") || h.startsWith("analytics")) {
+            return true;
+        }
+        String workerBase = BuildConfig.VIEWS_BATCH_BASE_URL;
+        if (!TextUtils.isEmpty(workerBase)) {
+            HttpUrl parsed = HttpUrl.parse(workerBase.trim());
+            if (parsed != null && h.equals(parsed.host().toLowerCase(Locale.US))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean isR2FeedHost(@Nullable String host) {
+        if (TextUtils.isEmpty(host)) {
+            return false;
+        }
+        String h = host.toLowerCase(Locale.US);
+        if (h.contains("feed-dev")) {
+            return true;
+        }
+        String base = BuildConfig.MAIN_FEED_PUBLIC_BASE_URL;
+        if (!TextUtils.isEmpty(base)) {
+            HttpUrl feedBase = HttpUrl.parse(base.trim());
+            if (feedBase != null && h.equals(feedBase.host().toLowerCase(Locale.US))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean isAdminApi(@NonNull String path, @Nullable String host) {
+        if (!TextUtils.isEmpty(host)) {
+            String h = host.toLowerCase(Locale.US);
+            if ("admin.anynews.co.in".equals(h) || h.startsWith("admin.")) {
+                return true;
+            }
+        }
+        return path.toLowerCase(Locale.US).contains("/admin/");
     }
 
     @NonNull
@@ -429,6 +633,8 @@ public final class EdgeDebugHud {
 
     private static int colorFor(@NonNull HudTone tone) {
         switch (tone) {
+            case EDGE_HIT:
+                return COLOR_EDGE_HIT;
             case ORIGIN:
                 return COLOR_ORIGIN;
             case WARNING:
@@ -453,8 +659,40 @@ public final class EdgeDebugHud {
         return "";
     }
 
+    @NonNull
+    private static String formatAgeSuffix(@Nullable Headers headers) {
+        String age = firstHeader(headers, "Age", "age");
+        if (TextUtils.isEmpty(age)) {
+            return "";
+        }
+        String trimmed = age.trim();
+        if (trimmed.matches("\\d+")) {
+            return " age=" + trimmed + "s";
+        }
+        return " age=" + trimmed;
+    }
+
+    @NonNull
+    private static HudTone toneForCfCacheStatus(@Nullable String cfCacheStatus) {
+        if (TextUtils.isEmpty(cfCacheStatus)) {
+            return HudTone.NORMAL;
+        }
+        String upper = cfCacheStatus.trim().toUpperCase(Locale.US);
+        if (upper.contains("HIT")) {
+            return HudTone.EDGE_HIT;
+        }
+        if (upper.contains("DYNAMIC")) {
+            return HudTone.ORIGIN;
+        }
+        if (upper.contains("MISS") || upper.contains("BYPASS")) {
+            return HudTone.WARNING;
+        }
+        return HudTone.NORMAL;
+    }
+
     private enum HudTone {
         NORMAL,
+        EDGE_HIT,
         WARNING,
         ORIGIN
     }
