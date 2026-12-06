@@ -1104,6 +1104,7 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
             homeAdArticleOverlayHost.setVisibility(View.GONE);
             adScreenArticleOverlay =
                     new AdScreenArticleOverlay(HomePage.this, homeAdArticleOverlayHost);
+            wireAdScreenArticleOverlayHostCallback();
         }
         try {
             setupLocalFeedChromeThin();
@@ -4088,6 +4089,7 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
             if (adScreenArticleOverlay == null && homeAdArticleOverlayHost != null) {
                 adScreenArticleOverlay =
                         new AdScreenArticleOverlay(HomePage.this, homeAdArticleOverlayHost);
+                wireAdScreenArticleOverlayHostCallback();
             }
             if (adScreenArticleOverlay != null) {
                 if (adapter != null) {
@@ -4099,6 +4101,27 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
         } catch (Exception e) {
             showLog("openAdScreenArticleOverlay: " + e.getMessage());
         }
+    }
+
+    /** Recommended News reader: hide tab footer; restore on overlay dismiss/back. */
+    private void wireAdScreenArticleOverlayHostCallback() {
+        if (adScreenArticleOverlay == null) {
+            return;
+        }
+        adScreenArticleOverlay.setHostCallback(
+                new AdScreenArticleOverlay.HostCallback() {
+                    @Override
+                    public void onOverlayShown() {
+                        if (home_page_navigation != null) {
+                            home_page_navigation.setVisibility(View.GONE);
+                        }
+                    }
+
+                    @Override
+                    public void onOverlayHidden() {
+                        updateHomePageNavigationForSeat();
+                    }
+                });
     }
 
     @Nullable

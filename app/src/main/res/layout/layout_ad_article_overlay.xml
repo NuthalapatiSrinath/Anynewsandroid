@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Recommended-news reader above feed (not over tab bar); bottom slot replaces writer strip. -->
+<!-- Recommended-news reader: article + reporter strip; bottom bar occupies tab-nav slot. -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:id="@+id/ad_article_overlay_root"
     android:layout_width="match_parent"
@@ -18,8 +18,8 @@
     <TextView
         android:id="@+id/ad_article_overlay_flip_hint"
         android:layout_width="match_parent"
-        android:layout_height="@dimen/_40sdp"
-        android:background="@color/white"
+        android:layout_height="52dp"
+        android:background="@drawable/bg_bottom_nav_glass"
         android:clickable="false"
         android:focusable="false"
         android:gravity="center"
