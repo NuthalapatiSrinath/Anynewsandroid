@@ -25,12 +25,20 @@ import com.bumptech.glide.Glide;
  */
 public final class AdScreenArticleOverlay {
 
+    /** Hide main tab footer while the recommended-news reader is open. */
+    public interface HostCallback {
+        void onOverlayShown();
+
+        void onOverlayHidden();
+    }
+
     private static final long SLIDE_MS = 280L;
     private static final DecelerateInterpolator DECEL = new DecelerateInterpolator();
 
     @NonNull private final Context host;
     @NonNull private final FrameLayout hostFrame;
     @Nullable private FlipperAdapter feedAdapter;
+    @Nullable private HostCallback hostCallback;
     @Nullable private View root;
     @Nullable private FrameLayout contentHost;
     @Nullable private ModelClass.Datum datum;
@@ -44,6 +52,10 @@ public final class AdScreenArticleOverlay {
 
     public void setFeedAdapter(@Nullable FlipperAdapter adapter) {
         this.feedAdapter = adapter;
+    }
+
+    public void setHostCallback(@Nullable HostCallback callback) {
+        this.hostCallback = callback;
     }
 
     public boolean isShowing() {
@@ -71,6 +83,7 @@ public final class AdScreenArticleOverlay {
         }
         bindArticleSurface();
         attachFlipUpDismiss(root);
+        notifyOverlayShown();
 
         showing = true;
         animating = true;
@@ -241,6 +254,25 @@ public final class AdScreenArticleOverlay {
         datum = null;
         showing = false;
         animating = false;
+        notifyOverlayHidden();
+    }
+
+    private void notifyOverlayShown() {
+        if (hostCallback != null) {
+            try {
+                hostCallback.onOverlayShown();
+            } catch (Exception ignored) {
+            }
+        }
+    }
+
+    private void notifyOverlayHidden() {
+        if (hostCallback != null) {
+            try {
+                hostCallback.onOverlayHidden();
+            } catch (Exception ignored) {
+            }
+        }
     }
 
     private void bindArticleFallback(@NonNull View page) {
