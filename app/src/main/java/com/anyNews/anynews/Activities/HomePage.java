@@ -1,6 +1,5 @@
 package com.anyNews.anynews.Activities;
 
-import static com.anyNews.anynews.App.getContext;
 import static com.anyNews.anynews.Utils.AppHelper.showLog;
 import static com.anyNews.anynews.Utils.Constants.button_name_category;
 import static com.anyNews.anynews.Utils.Constants.button_name_home;
@@ -1036,7 +1035,9 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
         /*post_artical_text = findViewById(R.id.post_artical_text);*/
         nodatascreen = findViewById(R.id.nodatascreen);
         home_page_navigation = findViewById(R.id.home_page_navigation);
-        home_page_navigation.setVisibility(View.GONE);
+        if (home_page_navigation != null) {
+            home_page_navigation.setVisibility(View.GONE);
+        }
         imageVIewShareWhatsapp = findViewById(R.id.imageVIewShareWhatsapp);
         layoutMagazineShareFooter = findViewById(R.id.layoutMagazineShareFooter);
         ivMagazineShareFooter = findViewById(R.id.ivMagazineShareFooter);
@@ -1301,39 +1302,39 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
             }
         });
 
-        LocalBroadcastManager.getInstance(getContext()).registerReceiver(COMMENT_PAGE_ACTIVE,
+        LocalBroadcastManager lbm = LocalBroadcastManager.getInstance(getApplicationContext());
+        lbm.registerReceiver(COMMENT_PAGE_ACTIVE,
                 new IntentFilter("COMMENT_PAGE_ACTIVE"));
 
 
         // half imagview click events
-        LocalBroadcastManager.getInstance(getContext()).registerReceiver(COMMENTS_PAGE,
+        lbm.registerReceiver(COMMENTS_PAGE,
                 new IntentFilter("COMMENTS_PAGE"));
 
 
-        LocalBroadcastManager.getInstance(getContext()).registerReceiver(LIKE_PAGE,
+        lbm.registerReceiver(LIKE_PAGE,
                 new IntentFilter("LIKE_PAGE"));
 
 
-        LocalBroadcastManager.getInstance(getContext()).registerReceiver(CURRENT_LOCATION,
+        lbm.registerReceiver(CURRENT_LOCATION,
                 new IntentFilter("CURRENT_LOCATION"));
 
 
-        LocalBroadcastManager.getInstance(getContext()).registerReceiver(WRITER_FOLLOW,
+        lbm.registerReceiver(WRITER_FOLLOW,
                 new IntentFilter("WRITER_FOLLOW"));
 
-        LocalBroadcastManager.getInstance(getContext()).registerReceiver(WRITER_FOLLOWER,
+        lbm.registerReceiver(WRITER_FOLLOWER,
                 new IntentFilter("WRITER_FOLLOWER"));
 
-        LocalBroadcastManager.getInstance(getContext()).registerReceiver(SURVEY_STATUS,
+        lbm.registerReceiver(SURVEY_STATUS,
                 new IntentFilter("SURVEY_STATUS"));
 
-        LocalBroadcastManager.getInstance(getContext()).registerReceiver(SURVEY_POLL,
+        lbm.registerReceiver(SURVEY_POLL,
                 new IntentFilter("SURVEY_POLL"));
 
-        LocalBroadcastManager.getInstance(getContext())
-                .registerReceiver(
-                        TYPOGRAPHY_APPLIED_RECEIVER,
-                        new IntentFilter(TypographyFeedSyncHelper.ACTION_TYPOGRAPHY_APPLIED));
+        lbm.registerReceiver(
+                TYPOGRAPHY_APPLIED_RECEIVER,
+                new IntentFilter(TypographyFeedSyncHelper.ACTION_TYPOGRAPHY_APPLIED));
 
         IntentFilter filter = new IntentFilter(ConnectivityManager.CONNECTIVITY_ACTION);
         receiver = new NetworkChangeReceiver();
@@ -5885,7 +5886,7 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
                         if (isFinishing()) {
                             return;
                         }
-                        LocalBroadcastManager.getInstance(getContext()).registerReceiver(CURRENT_LOCATION,
+                        LocalBroadcastManager.getInstance(getApplicationContext()).registerReceiver(CURRENT_LOCATION,
                                 new IntentFilter("CURRENT_LOCATION"));
                     }
                 },4000);
@@ -10330,7 +10331,7 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
             FlipperAdapter.exoPlayer.release();
         }
         try {
-            LocalBroadcastManager lbm = LocalBroadcastManager.getInstance(getContext());
+            LocalBroadcastManager lbm = LocalBroadcastManager.getInstance(getApplicationContext());
             lbm.unregisterReceiver(COMMENT_PAGE_ACTIVE);
             lbm.unregisterReceiver(COMMENTS_PAGE);
             lbm.unregisterReceiver(LIKE_PAGE);

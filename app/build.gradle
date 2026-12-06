@@ -119,7 +119,8 @@ android {
         // 606: push-open CDN ack on main R2 page-0 land (v596+ disabled thin pushopen paint)
         // 611: Phase B push tray + rec news overlay tab hide (team release; HUD off)
         // 612: ad seat layout — revert WIP weights; overlay INVISIBLE nav; MATCH_PARENT ad card
-        versionCode 612
+        // 613: Home open — bind legacy App.getContext; LocalBroadcastManager uses application context
+        versionCode 613
         versionName "3.42.131"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         renderscriptTargetApi 33

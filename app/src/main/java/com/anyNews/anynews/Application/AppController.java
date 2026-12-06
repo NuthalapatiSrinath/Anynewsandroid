@@ -26,6 +26,7 @@ import com.android.volley.toolbox.ImageLoader;
 import com.android.volley.toolbox.Volley;
 import com.anyNews.anynews.Activities.HomePage;
 import com.anyNews.anynews.Activities.StartingActivity;
+import com.anyNews.anynews.App;
 import com.anyNews.anynews.BuildConfig;
 import com.anyNews.anynews.R;
 import com.anyNews.anynews.Services.ConnectivityReceiver;
@@ -73,6 +74,7 @@ public class AppController extends MultiDexApplication {
     public void onCreate() {
         AppHelper.showLog("onCreate for AppController");
         super.onCreate();
+        App.bindApplicationContext(this);
         // Manual night mode only (pref) — never follow system / battery-saver auto DayNight.
         try {
             com.anyNews.anynews.Utils.NightModeHelper.applyStoredPreference(this);
@@ -84,6 +86,7 @@ public class AppController extends MultiDexApplication {
         mInstance = this;
         // Must run on main thread before any activity loads images (fast splash → Home).
         ImageLoaderInit.ensureInitialized(this);
+        AppLanguagesFonts.getInstance(getApplicationContext());
         createNotificationChannel(getApplicationContext());
 
         startupExecutor.execute(() -> {

@@ -28,6 +28,16 @@ public class App extends Application {
 
     private static Context context;
 
+  /**
+   * {@link com.anyNews.anynews.Application.AppController} is the real Application; legacy screens
+   * still call {@link #getContext()} — bind once at process start to avoid NPE on Home open.
+   */
+    public static void bindApplicationContext(Context appContext) {
+        if (appContext != null) {
+            context = appContext.getApplicationContext();
+        }
+    }
+
     public static Context getContext() {
         return context;
     }
