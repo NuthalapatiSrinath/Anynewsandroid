@@ -60,6 +60,7 @@ import com.google.firebase.messaging.RemoteMessage;
 import com.google.gson.Gson;
 import com.google.gson.JsonObject;
 
+import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.io.IOException;
@@ -147,7 +148,7 @@ public class MyFirebaseMessagingService extends FirebaseMessagingService {
 
             try {
                 post_id_long = Long.parseLong(post_id);
-                sent_at = object.optLong("sent_at", System.currentTimeMillis());
+                sent_at = resolveSentAtMillis(object);
                 draft_id = object.optLong("draft_id", 0);
                 showPNTime = !object.has("showPNTime") || object.optBoolean("showPNTime", true);
             } catch (NumberFormatException e) {
@@ -251,6 +252,47 @@ public class MyFirebaseMessagingService extends FirebaseMessagingService {
      * diversify with object/title hash so notification-only payloads do not share
      * one PendingIntent.
      */
+    /** FCM data fields are strings; accept numeric string or JSON number. */
+    private long resolveSentAtMillis(@Nullable String objectJson) {
+        if (objectJson == null || objectJson.isEmpty()) {
+            return System.currentTimeMillis();
+        }
+        try {
+            return resolveSentAtMillis(new JSONObject(objectJson));
+        } catch (JSONException e) {
+            return System.currentTimeMillis();
+        }
+    }
+
+    private long resolveSentAtMillis(JSONObject object) {
+        long fallback = System.currentTimeMillis();
+        if (object == null || !object.has("sent_at") || object.isNull("sent_at")) {
+            return fallback;
+        }
+        try {
+            Object raw = object.get("sent_at");
+            long v;
+            if (raw instanceof Number) {
+                v = ((Number) raw).longValue();
+            } else {
+                String s = String.valueOf(raw).trim();
+                if (s.isEmpty()) {
+                    return fallback;
+                }
+                v = Long.parseLong(s);
+            }
+            if (v <= 0L) {
+                return fallback;
+            }
+            if (v < 1_000_000_000_000L) {
+                v *= 1000L;
+            }
+            return v;
+        } catch (Exception ignored) {
+            return fallback;
+        }
+    }
+
     private int safeNotificationId(String postId) {
         return safeNotificationId(postId, null);
     }
@@ -1217,7 +1259,6 @@ public class MyFirebaseMessagingService extends FirebaseMessagingService {
 
         Spannable pnTitle = makeSpannable(title, "\\[.*?\\]", pnColor);
 
-        String GROUP_KEY_WORK_EMAIL = PUSH_GROUP_KEY;
         collapsedView.setTextViewText(R.id.notification_titleE, pnTitle);
         collapsedView.setTextViewText(R.id.notification_titleTEL, pnTitle);
         collapsedView.setTextViewText(R.id.notification_titleTa, pnTitle);
@@ -1316,6 +1357,7 @@ public class MyFirebaseMessagingService extends FirebaseMessagingService {
 
             // Strip [] for plain fallback title (some OEMs fall back to contentTitle).
             String plainTitle = title != null ? title.replaceAll("\\[|\\]", "") : "AnyNews";
+            long whenMs = resolveSentAtMillis(object);
 
             NotificationCompat.Builder builder = new NotificationCompat.Builder(getApplicationContext(), Constants.Channel_ID)
                     .setSmallIcon(R.drawable.ic_arman_notificatio)
@@ -1326,8 +1368,8 @@ public class MyFirebaseMessagingService extends FirebaseMessagingService {
                     .setVibrate(new long[]{1000, 1000, 1000, 1000})
                     .setSound(uri)
                     .setShowWhen(showPNTime)
-                    .setGroup(GROUP_KEY_WORK_EMAIL)
-                    .setGroupSummary(false)
+                    .setWhen(whenMs)
+                    .setCategory(NotificationCompat.CATEGORY_RECOMMENDATION)
                     .setPriority(NotificationCompat.PRIORITY_MAX)
                     .setDefaults(NotificationCompat.DEFAULT_ALL)
                     .setStyle(new NotificationCompat.DecoratedCustomViewStyle())
