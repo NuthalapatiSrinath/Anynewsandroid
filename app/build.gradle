@@ -67,8 +67,58 @@ android {
         // 531: comments overlay predictive back — edge/gesture back matches toolbar X
         // 534: like tap bindFlipSafeClickTarget, feed edge hydrate no-op, video/share prod parity, ads layout
         // 535: dev release rebuild (534 APK already fresh in Downloads)
-        versionCode 537
-        versionName "3.42.74"
+        // 541: cold open — one public feed GET; session POST after page-0 paint
+        // 543: page-0 edge-only session — no List after CF HIT / sparse twin
+        // 544: one page-0 public GET + HUD merges duplicate path lines (no HIT+MISS)
+        // 546: ads recommended — no inner ScrollView/grey box; edge HUD top-end
+        // 547: comment send null-guards + safe Terms spannable trim
+        // 548: comment row sans like/copy; CF reload without force bust; HUD Age
+        // 549: comment send — no full-screen loader on post; safe list rebind + emoji row
+        // 550: share count — encrypted update_post_count + overlay merge + vertical strip paint
+        // 551: dev release — R2 feed monitor stack (admin/server); no app logic change vs 550
+        // 552: release R2 all feeds + article back exits (not prev card)
+        // 553: R2/List coalesce + flip settle null-guards (Special CDN)
+        // 554: flip exit fix — no over-flip home; HUD R2 CDN labels
+        // 555: tab open one R2 page-0; page-1 near end; HUD Age on CF DYNAMIC
+        // 556: cancel stale R2 on tab switch; Reload≠Profile; HUD R2 static label
+        // 557: profile category open — scoped page-0; R2 miss List fallback
+        // 563: profile category — never skip List on R2/CDN miss (Play parity)
+        // 564: half-row like count — coerceLikeCount with likeStatus (feed parity)
+        // 558: (prior)
+        // 559: DU Mana Zilla — edge local_headlines; List only with draft sync
+        // 560: HUD R2 white / CF edge HIT green split; server red; AdMob white
+        // 561: R2/List media aliases — thumbs + half/full/magazine backgrounds
+        // 562: (prior)
+        // 571: (prior)
+        // 572: FuelDetail TG merge, Flipper ad UI, R2 ads envelope, comment fixes
+        // 573: (prior)
+        // 574: instant video share — prefetch on bind/play, delayed spinner, share_videos cache
+        // 575: special pull refresh, autoplay single path, ad retain, status thumbs/share UI, fast share, HUD age green
+        // 576: flip prefetch ordering tweak (prior)
+        // 577: feed ad 2-ahead prefetch never defer; resume/hide-feed warm + retain repaint
+        // 579: special feed settle autoplay; ad flip-back retain; prefetch dedupe vs land
+        // 580: Exo prepare/autoplay + eager video poster; views/batch HUD shows Origin (API)
+        // 581: Special-tab settled Exo autoplay — direct start + paint retries
+        // 583: AdMob HUD one line per loadAd() only (no preload/network pair)
+        // 584: full Exo poster through buffer + settled autoplay overlay; views/batch Redis HUD
+        // 587: autoplay flags via R2 typography.json; settled Exo path on special full_video
+        // 591: YouTube share-only + no download; validated native saves; bootstrap retry
+        // 592: YouTube tap share → article chooser; VLC-friendly download open + mp4 saves
+        // 593: fix YouTube share crash — safe article path, no CLEAR_TASK / bad player cast
+        // 596: push-open ads — main R2 page-0 (not thin pushopen paint) + ensureFeedAdsAfterPushOpen
+        // 595: push-open ads — warm pool reset, sparse R2→main fallback, page-0 ad prefetch
+        // 597: stamp feed ad envelope when List_All replaces R2 miss (prod feed host down / empty)
+        // 598: feed-agnostic client ad seats — main/local flipper page-0 always ensureClientFeedAdsReady
+        // 599: atomic seat in-flight dedupe; Flipper reqPos aligns with pool (seat 2→reqPos 1)
+        // 600: medium native attach-before-setNativeAd; FB in-flight leak; HUD load/fail; settle dedupe
+        // 601: feed in-flight clear on loaded skip; reject bad List_All ad_code; HUD unit tail + fail dedupe
+        // 602: isValidFeedNativeUnitId + prefs purge; feedNativeAttemptedReqPos; HUD unit tail 8 chars
+        // 603: share short-code resolve gate — no plain R2 page-0 before share_post_id pin
+        // 604: prod release — session off; HUD media/img CF cache (R2 /oci vs OCI /n)
+        // 605: prod team release — HUD off (EDGE/DEV_EDGE false)
+        // 606: push-open CDN ack on main R2 page-0 land (v596+ disabled thin pushopen paint)
+        versionCode 606
+        versionName "3.42.129"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         renderscriptTargetApi 33
         renderscriptSupportModeEnabled true
@@ -117,6 +167,13 @@ android {
             buildConfigField "boolean", "DEV_EDGE_HUD", "true"
             // Dev: skip all POST /app/v3/session (open/close/heartbeat); keep local sessionId for views batch.
             buildConfigField "boolean", "SESSION_NETWORK_DISABLED", "true"
+            buildConfigField "boolean", "USE_R2_MAIN_FEED", "true"
+            buildConfigField "String", "MAIN_FEED_PUBLIC_BASE_URL", "\"https://feed-dev.anynews.co.in\""
+            // Dev: live worker (Oracle deploy does not set this). Empty = Node Push_Open_Ack only.
+            buildConfigField "String", "PUSH_OPEN_METRICS_URL", "\"https://anynews-push-open.sr7022476.workers.dev/push-open\""
+            // Empty = API_BASE_URL + app/v3/views/batch (or CF zone route). Set to analytics worker origin to bypass API host.
+            // Empty = API_BASE_URL + app/v3/views/batch (Redis hot path on origin).
+            buildConfigField "String", "VIEWS_BATCH_BASE_URL", "\"\""
         }
         release {
 // 3999 0336 2591    155115
@@ -126,15 +183,18 @@ android {
             proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
             proguardFiles 'proguard-rules.pro'
             signingConfig signingConfigs.release
-            // legacy-flip-test release → dev API (admin edge stats + CF testing)
-            buildConfigField "String", "API_BASE_URL", "\"https://anynewsdevelopmentapi.anynews.co.in/\""
+            // v596 prod debug APK — production hosts + edge/AdMob HUD (Play Store parity URLs)
+            buildConfigField "String", "API_BASE_URL", "\"https://api.anynews.co.in/\""
             buildConfigField "boolean", "IMPRESSIONS_SERVER_BATCH_ENABLED", "true"
             buildConfigField "boolean", "PUBLIC_EDGE_TELEMETRY", "true"
-            // Dev API release (legacy-flip-test): HUD on. Set EDGE_DEBUG_HUD + DEV_EDGE_HUD false before prod promote.
-            buildConfigField "boolean", "EDGE_DEBUG_HUD", "true"
-            buildConfigField "boolean", "DEV_EDGE_HUD", "true"
-            // legacy-flip-test → dev API: no session traffic. Set false before prod promote.
+            buildConfigField "boolean", "EDGE_DEBUG_HUD", "false"
+            buildConfigField "boolean", "DEV_EDGE_HUD", "false"
             buildConfigField "boolean", "SESSION_NETWORK_DISABLED", "true"
+            buildConfigField "boolean", "USE_R2_MAIN_FEED", "true"
+            buildConfigField "String", "MAIN_FEED_PUBLIC_BASE_URL", "\"https://feed.anynews.co.in\""
+            // Prod custom domain not attached — use Workers dev URL (same as v596 debug / dev release).
+            buildConfigField "String", "PUSH_OPEN_METRICS_URL", "\"https://anynews-push-open.sr7022476.workers.dev/push-open\""
+            buildConfigField "String", "VIEWS_BATCH_BASE_URL", "\"\""
             ndk {
                 debugSymbolLevel 'FULL'
             }

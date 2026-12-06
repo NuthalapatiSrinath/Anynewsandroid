@@ -31,6 +31,7 @@ import android.content.pm.ActivityInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
 import android.animation.Animator;
+import android.animation.LayoutTransition;
 import android.animation.ObjectAnimator;
 import android.animation.ValueAnimator;
 import android.content.res.ColorStateList;
@@ -87,6 +88,7 @@ import android.widget.SeekBar;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import androidx.activity.OnBackPressedCallback;
 import androidx.activity.result.ActivityResult;
 import androidx.activity.result.ActivityResultCallback;
 import androidx.activity.result.ActivityResultLauncher;
@@ -108,6 +110,8 @@ import androidx.core.content.FileProvider;
 import androidx.core.widget.ImageViewCompat;
 import androidx.localbroadcastmanager.content.LocalBroadcastManager;
 import androidx.percentlayout.widget.PercentRelativeLayout;
+import androidx.transition.Transition;
+import androidx.transition.TransitionManager;
 import androidx.recyclerview.widget.LinearLayoutManager;
 import androidx.recyclerview.widget.RecyclerView;
 
@@ -137,16 +141,18 @@ import com.anyNews.anynews.Services.MyFirebaseMessagingService;
 import com.anyNews.anynews.Services.RestApiClient;
 import com.anyNews.anynews.Ui.HomeFeedRevealView;
 import com.anyNews.anynews.Ui.NeomorphFrameLayout;
+import com.anyNews.anynews.Utils.AdPreloader;
 import com.anyNews.anynews.Utils.AdScreenArticleOverlay;
 import com.anyNews.anynews.Utils.Allsharedpreference;
 import com.anyNews.anynews.Utils.ArticleTtsHelper;
 import com.anyNews.anynews.Utils.CommonMethods;
 import com.anyNews.anynews.Utils.Constants;
+import com.anyNews.anynews.Utils.DistrictLabelHelper;
 import com.anyNews.anynews.Utils.FeedAdConfig;
 import com.anyNews.anynews.Utils.FeedEndHelper;
 import com.anyNews.anynews.Utils.FirebaseAnalyticsJSON;
-import com.anyNews.anynews.Utils.ActionRowWhatsappConfig;
 import com.anyNews.anynews.Utils.FlipAdWorkGate;
+import com.anyNews.anynews.Utils.GreetingFeedCoordinator;
 import com.anyNews.anynews.Utils.FlipperAdapter;
 import com.anyNews.anynews.Utils.FooterStyleHelper;
 import com.anyNews.anynews.Utils.FooterTabLabels;
@@ -157,15 +163,26 @@ import com.anyNews.anynews.Utils.OpenPathCache;
 import com.anyNews.anynews.Utils.OpenPathSplashConfigRefresher;
 import com.anyNews.anynews.Utils.EdgeOriginCallWatch;
 import com.anyNews.anynews.Utils.PublicEdgeFeedHelper;
+import com.anyNews.anynews.Utils.R2FlashFeedHelper;
+import com.anyNews.anynews.Utils.R2MainFeedHelper;
+import com.anyNews.anynews.Utils.R2PostHelper;
+import com.anyNews.anynews.Utils.PushOpenAckHelper;
+import com.anyNews.anynews.Utils.R2PushOpenHelper;
+import com.anyNews.anynews.Utils.TypographyFeedSyncHelper;
 import com.anyNews.anynews.Utils.PublicEdgeTelemetry;
 import com.anyNews.anynews.Utils.EdgeDebugHud;
 import com.anyNews.anynews.Utils.EdgeFeedPostNormalizer;
+import com.anyNews.anynews.Utils.VideoAutoplayConfig;
 import com.anyNews.anynews.Utils.ReadArticleStore;
+import com.anyNews.anynews.Utils.SessionAnalyticsTracker;
+import com.anyNews.anynews.Utils.LocalEngagementStore;
 import com.anyNews.anynews.Pojo.PublicEdgeFeedResponse;
 import com.anyNews.anynews.Utils.MovementMethodTV;
+import com.anyNews.anynews.Utils.NativeAdCacheCoordinator;
 import com.anyNews.anynews.Utils.PlayInAppUpdateHelper;
 import com.anyNews.anynews.Utils.ProfileHubConfigHelper;
 import com.anyNews.anynews.Utils.SharedPrefsData;
+import com.anyNews.anynews.Utils.SpecialGalleryFlipHelper;
 import com.anyNews.anynews.Utils.PostDwellTracker;
 import com.anyNews.anynews.Utils.ViewsBatchTracker;
 import com.anyNews.anynews.flipview.FlipView;
@@ -190,6 +207,9 @@ import com.google.android.gms.ads.ResponseInfo;
 import com.google.android.gms.ads.interstitial.InterstitialAd;
 import com.google.android.gms.ads.interstitial.InterstitialAdLoadCallback;
 import com.google.android.gms.ads.nativead.NativeAd;
+
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
 import com.google.android.gms.common.AccountPicker;
 import com.google.android.material.bottomnavigation.BottomNavigationItemView;
 import com.google.android.material.bottomnavigation.BottomNavigationMenuView;
@@ -201,6 +221,8 @@ import com.google.firebase.database.IgnoreExtraProperties;
 import com.google.firebase.messaging.FirebaseMessaging;
 import com.google.firebase.messaging.RemoteMessage;
 import com.google.gson.Gson;
+import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.permissionx.guolindev.PermissionX;
 import com.permissionx.guolindev.callback.ExplainReasonCallback;
@@ -222,6 +244,7 @@ import java.util.Date;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Random;
 import java.util.Set;
 import java.util.UUID;
@@ -243,6 +266,43 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
 
     private static void flipAdLog(String msg) {
         Log.d(FLIP_AD_LOG_TAG, msg);
+        String hud = flipAdHudLine(msg);
+        if (hud != null) {
+            EdgeDebugHud.logAdEvent(hud);
+        }
+    }
+
+    /** HUD: one line per feed native load / outcome (no duplicate defer/skip spam). */
+    @Nullable
+    private static String flipAdHudLine(@NonNull String msg) {
+        if (msg.startsWith("AdMob load reqPos=")
+                || msg.startsWith("Facebook load reqPos=")) {
+            return msg;
+        }
+        if (msg.startsWith("AdMob onNativeAdLoaded pos=")
+                || msg.startsWith("Facebook onAdLoaded pos=")) {
+            return msg;
+        }
+        if (msg.startsWith("AdMob onAdFailed pos=")
+                || msg.startsWith("Facebook onAdFailed pos=")) {
+            return msg;
+        }
+        return null;
+    }
+
+    /** Last eight chars of AdMob unit segment for HUD load/fail lines. */
+    @NonNull
+    private static String feedAdUnitHudTail(@Nullable String unitId) {
+        if (TextUtils.isEmpty(unitId)) {
+            return "????????";
+        }
+        String t = unitId.trim();
+        int slash = t.lastIndexOf('/');
+        String seg = slash >= 0 ? t.substring(slash + 1) : t;
+        if (seg.length() <= 8) {
+            return seg;
+        }
+        return seg.substring(seg.length() - 8);
     }
 
     /** Open this footer tab after CLEAR_TOP from Profile / login (menu item id). */
@@ -255,6 +315,8 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
     public static final String EXTRA_SEARCH_SINGLE_ONLY = "extra_search_single_only";
     public static final String EXTRA_SEARCH_STORY = "extra_search_story";
     public static final String EXTRA_SEARCH_STORY_COUNT = "extra_search_story_count";
+
+    private final HomePageSearchSession searchSession = new HomePageSearchSession(this);
 
     LinearLayout floating_action_button, search_icon;
     NeomorphFrameLayout neo_profile, neo_post_artical, neo_home, neo_inner_home, neo_inner_profile;
@@ -287,6 +349,23 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
     LinearLayoutManager comment_linearlayoutmanager;
     RecyclerView comment_recycler_view;
     List<ListOfCommentsResponse.Datum> comment_chooseLanguage_models;
+    /** Post keys for the open comments sheet (edge rows may omit sub_post_id until normalized). */
+    private long commentSheetPostId;
+    private long commentSheetSubPostId = 1L;
+    /** Blocks double-tap send while Add_Comment / list refresh is in flight. */
+    private volatile boolean commentPostInFlight;
+    @Nullable private Call<EncreptionRequest> activeCommentListCall;
+    /** Latest wins — stale list responses must not repaint the sheet. */
+    private volatile int commentListFetchGen;
+    private MailAdapter commentMailAdapter;
+    private ImageView comment_gif_btn;
+    private ImageView comment_smiley_btn;
+    private TextView comment_lang_btn;
+    private TextView emoji_chip_1;
+    private TextView emoji_chip_2;
+    private TextView emoji_chip_3;
+    private TextView emoji_chip_4;
+    private TextView emoji_chip_5;
 
     ProgressBar comment_progress;
     TextView comment_totoal_count,textViewCommentsTag;
@@ -294,6 +373,7 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
     EditText leave_comment_white;
     LinearLayout linear_no_comment_page;
     RelativeLayout layoutCommentProgressbar;
+    private OnBackPressedCallback commentsPredictiveBackCallback;
     public  boolean adImpress=false;
     public  String adError="";
 
@@ -307,20 +387,60 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
     int requestSize=0;
     /** Explicit CF public-feed page index (0..4); not derived from {@code skip}. */
     private int feedCurrentPage = 0;
+    /**
+     * Page-0 edge twin unusable and List painted the deck — keep List
+     * {@code actual_skip} for load-more (avoid edge page/N vs List divergence).
+     */
+    private boolean publicFeedListContinuumAfterEdgeMiss = false;
+    /**
+     * R2/CDN miss page-0 — next List_All should inject seats like a plain edge snapshot.
+     */
+    private boolean stampAdsOnListAfterR2Miss = false;
+    /**
+     * Main/local page-0 already painted from public edge this activity session —
+     * do not soft-fall to List_All_Articles on the same open (CF HIT must win).
+     */
+    private boolean mainPublicEdgePage0Satisfied = false;
+    private int mainPublicEdgePage0SatisfiedCategoryId = Integer.MIN_VALUE;
+    private boolean mainPublicEdgePage0SatisfiedSpecial = false;
+    private boolean mainPublicEdgePage0SatisfiedFlash = false;
     @Nullable private String cachedTranslatorJson;
     @Nullable private LanguageModelResponse cachedTranslatorResponse;
     /** Trigger next public-feed GET when this many cards from the end. */
-    private static final int FEED_PREFETCH_FROM_END = 12;
+    private static final int FEED_PREFETCH_FROM_END = 20;
     /** Rapid-flip guard: coalesce prefetch triggers without cancelling an in-flight page. */
     private static final long FEED_PREFETCH_DEBOUNCE_MS = 120L;
     private final Handler feedPaginationHandler = new Handler(Looper.getMainLooper());
     @Nullable private Runnable feedPrefetchRunnable;
     private final Handler flipSettleHandler = new Handler(Looper.getMainLooper());
     @Nullable private Runnable flipSettleRunnable;
+    private static final long VIDEO_AUTOPLAY_START_DELAY_MS = 320L;
+    /**
+     * Special tab page-0 R2 thinner than origin List — supplement once from
+     * {@code List_All_Articles} (news scopes) instead of treating R2 as done.
+     */
+    private static final int SPECIAL_R2_SUPPLEMENT_MIN_ROWS = 8;
+    /**
+     * Client {@link FeedAdConfig#FIXED_AD_POSITIONS} needs two article rows before
+     * the first seat (index 2) — third article minimum in the R2 pack.
+     */
+    private static final int MIN_ARTICLE_ROWS_FOR_CLIENT_AD_SEATS = 3;
+    /**
+     * Thin {@code pushopen/} JSON can paint the pin quickly but skips the full
+     * national page-0 deck — client ad seats and prefetch then diverge from a
+     * normal launcher open. Keep pushopen for optional prefetch only.
+     */
+    private static final boolean USE_R2_PUSHOPEN_PACK_FOR_PAINT = false;
+    private int specialListSupplementFeedGen = -1;
+    private static final long FLIP_VIDEO_TEARDOWN_MS = 48L;
+    @Nullable private Runnable flipVideoTeardownRunnable;
+    @Nullable private Runnable videoAutoplayStartRunnable;
+    private long videoAutoplayScheduleGeneration;
     /** skip value for the active pagination network call (reqPos==3). */
     private long paginationSkipInFlight = -1L;
     /** Share-link / pagination dedupe: post_ids already painted this session. */
     private final HashSet<Long> feedSeenPostIds = new HashSet<>();
+    private volatile boolean currentLocationSwitchInFlight;
     boolean isFromLocalArticles=false;
     FCMTrackingEvents trackingEvents;
     public static boolean isPlayingVideoInFullScreen=false;
@@ -395,7 +515,7 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
 
 
     /*  full image view detailes */
-    LinearLayout full_image_like, full_image_comment, full_image_whatsapp, full_image_share, layout_strip_iconnew, side_menu, full_image_main;
+    LinearLayout full_image_like, full_image_comment, full_image_share, layout_strip_iconnew, side_menu, full_image_main;
     ImageView full_image_selected_like, varified_btn;
     LinearLayout full_image_view_details;
     CircleImageView user_pic;
@@ -413,6 +533,12 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
     LinearLayout half_image_share;
 
     int TITLE_VALUE = 0;
+    /** Set only for notification-tray tap; cleared on non-push warm intents. */
+    private boolean pushNotificationTapAckEligible;
+    /** FCM {@code push_feed=local} — open Local tab + district R2, not {@code pushopen/}. */
+    private boolean pushOpenLocalFeed;
+    private int pushOpenStateId;
+    private int pushOpenDistId;
     LinearLayout data_finding_value;
     PercentRelativeLayout post_news_scrren;
     // bottom navig
@@ -423,6 +549,11 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
 
     /** Soft footer / Daily Updates (lean ports — no fat flip settle). */
     private boolean suppressBottomNavCallbacks = false;
+    /**
+     * Footer item under the finger at ACTION_DOWN. Material can rebind the same
+     * view to Profile before ACTION_UP after a Reload (News) icon rebuild.
+     */
+    private int footerGestureDownItemId = 0;
     private boolean dailyUpdatesModeActive = false;
     @Nullable private FrameLayout homeDailyUpdatesHost;
     @Nullable private DailyUpdatesController dailyUpdatesController;
@@ -433,10 +564,34 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
      * Daily Updates. Cleared only for this process after Special is opened.
      */
     private static boolean specialTabViewedThisSession = false;
+    /**
+     * In-memory Special latch — SharedPreferences alone races (async apply) so
+     * {@link #ShowNews_Data_Values} can still request main R2 + origin List while
+     * the Special tab is opening.
+     */
+    private boolean specialFeedModeActive = false;
+    private boolean feedModeFlagsApplied = false;
+    /** Cold {@code from=special} before the footer highlight catches up. */
+    private boolean explicitSpecialOpen = false;
     @Nullable private ImageView specialTabBulbOverlay;
     @Nullable private Animator specialTabBulbAnimator;
     private int specialTabBulbSetupRetryCount;
     private boolean centerFooterSpacerPrepared = false;
+    private float lastCenterOverlayDx = Float.NaN;
+    /** Guards footer rebalance so center Share / WhatsApp updates cannot recurse. */
+    private int footerRebalanceDepth;
+    /**
+     * Presenter updates held across a Daily Updates footer change so the tap's
+     * {@code setChecked} cannot call {@code updateMenuView} and redraw every label.
+     */
+    private int footerMenuSuspendCount;
+    /** Material BottomNavigationMenuView selection transition (TextScale), ~115ms. */
+    private static final long FOOTER_SELECTION_ANIM_MS = 115L;
+    private int footerLayoutTransitionSuspendDepth;
+    @Nullable private LayoutTransition footerLayoutTransitionSaved;
+    private static final long FOOTER_NAV_DEBOUNCE_MS = 280L;
+    private long lastFooterNavHandledMs = 0L;
+    private final Runnable repositionCenterFabRunnable = () -> repositionCenterFabForVisibleTabsInternal(false);
     @Nullable private View layoutMagazineShareFooter;
     @Nullable private ImageView ivMagazineShareFooter;
     @Nullable private TextView tvMagazineShareFooter;
@@ -446,6 +601,210 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
     private int listAllArticlesGen = 0;
     /** One transient 5xx/network retry per {@link #listAllArticlesGen} on page-0 edge. */
     private int edgeOpenTransientRetryGen = -1;
+    /** One List POST retry when edge page-0 returns empty on a pin open. */
+    private int stickyEdgeEmptyListFallbackGen = -1;
+
+    /**
+     * Page-0 edge miss with cards already on screen — do not block on slow List POST.
+     * Pagination, empty feed, and explicit reload still use List.
+     */
+    private boolean shouldDeferListFallbackAfterEdgeMiss(int reqPos, long skipForWrap) {
+        if (skipForWrap > 0L || reqPos == 3) {
+            return false;
+        }
+        if (isStickyFeedOpen()) {
+            return false;
+        }
+        if (OpenPathCache.isForceFeedNetworkPending()) {
+            return false;
+        }
+        if (list == null || list.isEmpty()) {
+            return false;
+        }
+        return mFlipView != null && mFlipView.getPageCount() > 0;
+    }
+
+    private void markMainPublicEdgePage0Satisfied(int cat, boolean special) {
+        mainPublicEdgePage0Satisfied = true;
+        mainPublicEdgePage0SatisfiedCategoryId = cat;
+        mainPublicEdgePage0SatisfiedSpecial = special;
+        mainPublicEdgePage0SatisfiedFlash = flashNewsModeActive;
+    }
+
+    private void clearMainPublicEdgePage0Satisfied() {
+        mainPublicEdgePage0Satisfied = false;
+        mainPublicEdgePage0SatisfiedCategoryId = Integer.MIN_VALUE;
+        mainPublicEdgePage0SatisfiedSpecial = false;
+        mainPublicEdgePage0SatisfiedFlash = false;
+    }
+
+    private boolean isMainPublicEdgePage0SatisfiedFor(int cat, boolean special) {
+        return mainPublicEdgePage0Satisfied
+                && mainPublicEdgePage0SatisfiedCategoryId == cat
+                && mainPublicEdgePage0SatisfiedSpecial == special
+                && mainPublicEdgePage0SatisfiedFlash == flashNewsModeActive
+                && list != null
+                && !list.isEmpty();
+    }
+
+    /** Push / share / notification pin — page-0 must include the target post. */
+    private boolean isStickyFeedOpen() {
+        return resolvePushPostIdForFeed() > 0L || SHARE_ID > 0L;
+    }
+
+    /** Push pin only (not WhatsApp / share deep link). */
+    private boolean isPushStickyFeedOpen() {
+        return resolvePushPostIdForFeed() > 0L;
+    }
+
+    /** Share deep link without an active push pin (uses share_post_id, not push_post_id). */
+    private boolean isShareOnlyStickyOpen() {
+        return SHARE_ID > 0L && resolvePushPostIdForFeed() <= 0L;
+    }
+
+    /** Splash short-code resolve still running — do not paint plain R2 page-0. */
+    private boolean isShareResolvePending() {
+        if (SHARE_ID > 0L) {
+            return false;
+        }
+        try {
+            return SharedPrefsData.getInt(
+                            getApplicationContext(),
+                            Constants.PENDING_SHARE_RESOLVE,
+                            Constants.PREF_NAME)
+                    == 1;
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    private void inlistWhenShareResolveReady(final int categoryId, final int attempt) {
+        if (attempt > 0) {
+            consumePendingSharePostFromPrefs();
+        }
+        if (categoryId != 0 || skip > 0L || !isShareResolvePending() || attempt >= 18) {
+            inlist(categoryId);
+            return;
+        }
+        showLog("inlist defer — share short-code resolve pending attempt=" + attempt);
+        showFeedPage0PendingUi();
+        new Handler(Looper.getMainLooper())
+                .postDelayed(() -> inlistWhenShareResolveReady(categoryId, attempt + 1), 500L);
+    }
+
+    private long resolvePushPostIdForFeed() {
+        try {
+            if (pushUpdatedID != null
+                    && !pushUpdatedID.isEmpty()
+                    && !"null".equalsIgnoreCase(pushUpdatedID)
+                    && !"0".equals(pushUpdatedID.trim())) {
+                long v = Long.parseLong(pushUpdatedID.trim());
+                return v > 0L ? v : 0L;
+            }
+        } catch (Exception ignored) {
+        }
+        return TITLE_VALUE > 0 ? (long) TITLE_VALUE : 0L;
+    }
+
+    /**
+     * Splash may persist sticky before Home binds; consume once like share.
+     * Only applies on a verified push-tap intent so a stale pref cannot pin a
+     * normal launcher open.
+     */
+    private void consumePendingPushPostFromPrefs(@Nullable Intent intent) {
+        final boolean historyOpen =
+                MyFirebaseMessagingService.isHistoryLauncherFallback(this, intent);
+        if (!MyFirebaseMessagingService.isPushNotificationTapIntent(intent) && !historyOpen) {
+            try {
+                SharedPrefsData.putString(
+                        getApplicationContext(),
+                        Constants.PENDING_PUSH_POST,
+                        "",
+                        Constants.PREF_NAME);
+            } catch (Exception ignored) {
+            }
+            return;
+        }
+        if (resolvePushPostIdForFeed() > 0L) {
+            try {
+                SharedPrefsData.putString(
+                        getApplicationContext(),
+                        Constants.PENDING_PUSH_POST,
+                        "",
+                        Constants.PREF_NAME);
+            } catch (Exception ignored) {
+            }
+            return;
+        }
+        try {
+            String pending =
+                    SharedPrefsData.getString(
+                            getApplicationContext(),
+                            Constants.PENDING_PUSH_POST,
+                            Constants.PREF_NAME);
+            SharedPrefsData.putString(
+                    getApplicationContext(),
+                    Constants.PENDING_PUSH_POST,
+                    "",
+                    Constants.PREF_NAME);
+            if (pending == null
+                    || pending.trim().isEmpty()
+                    || "0".equals(pending.trim())
+                    || "null".equalsIgnoreCase(pending.trim())) {
+                return;
+            }
+            long v = Long.parseLong(pending.trim());
+            if (v > 0L) {
+                pushUpdatedID = pending.trim();
+                pushNotificationTapAckEligible = true;
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    /**
+     * Splash routes that omit {@code SHARE_REDIRECT_ID} still pass the resolved id
+     * through {@link Constants#PENDING_SHARE_POST} (one-shot).
+     */
+    private void consumePendingSharePostFromPrefs() {
+        if (SHARE_ID > 0L) {
+            return;
+        }
+        try {
+            String pending =
+                    SharedPrefsData.getString(
+                            getApplicationContext(),
+                            Constants.PENDING_SHARE_POST,
+                            Constants.PREF_NAME);
+            if (pending == null
+                    || pending.isEmpty()
+                    || "null".equalsIgnoreCase(pending)
+                    || "0".equals(pending.trim())) {
+                return;
+            }
+            String trimmed = pending.trim();
+            SHARE_ID = Long.parseLong(trimmed);
+            SHARE_REDIRECT_ID = trimmed;
+            SharedPrefsData.putString(
+                    getApplicationContext(), Constants.PENDING_SHARE_POST, "", Constants.PREF_NAME);
+            showLog("HomePage consumed PENDING_SHARE_POST id=" + SHARE_ID);
+        } catch (Exception ignored) {
+        }
+    }
+
+    private boolean shouldSkipSoftListFallbackAfterEdgePage0(
+            long skipForWrap, int reqPos, boolean fromEdgeFallback) {
+        if (category_id > 0) {
+            return false;
+        }
+        if (!fromEdgeFallback || skipForWrap > 0L || reqPos == 3) {
+            return false;
+        }
+        if (isStickyFeedOpen() || OpenPathCache.isForceFeedNetworkPending()) {
+            return false;
+        }
+        return isMainPublicEdgePage0SatisfiedFor(category_id, isSpecialFeedMode());
+    }
 
     /** Embedded Telugu calendar / Raasi (from Daily Updates). */
     private boolean calendarModeActive = false;
@@ -552,11 +911,76 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
     private static final boolean AD_SEAT_STAY_REFRESH_ENABLED = false;
     /** Preload the next ad seat only after the user starts flipping, not on page-0 bind. */
     private static final boolean AD_PREFETCH_ON_SCROLL_ONLY = true;
+
+    /** Lazy age gate for pooled feed Google natives (per {@code ad_req_position}). */
+    private static final long FEED_NATIVE_AD_MAX_AGE_MS = 60L * 60L * 1000L;
     private final Handler adSeatRefreshHandler = new Handler(Looper.getMainLooper());
     private final Runnable adSeatRefreshRunnable = this::onAdSeatStayRefreshTick;
     /** At most one AdLoader in flight per feed {@code ad_req_position}. */
     private final HashSet<Integer> feedNativeAdSeatsInFlight = new HashSet<>();
+    /**
+     * Coalesce flip-settle {@link #loadAds} deferrals — one pending retry per reqPos.
+     */
+    private final HashSet<Integer> feedNativeSeatLoadDeferred = new HashSet<>();
+    /**
+     * One 2-ahead prefetch arm per reqPos until load completes/fails or user lands on seat.
+     */
+    private final HashSet<Integer> feedNativePrefetchArmedReqPos = new HashSet<>();
+    /**
+     * One AdMob {@code loadAd()} per seat per feed session (cleared on pool reset).
+     * Blocks duplicate HTTP 400s; stay-refresh uses {@code replaceExisting}.
+     */
+    private final HashSet<Integer> feedNativeAttemptedReqPos = new HashSet<>();
     private boolean homeLifecycleResumed = false;
+    /** Process-once guard so feed cache refreshes cannot re-ask wave in the same session. */
+    private boolean notificationRepromptHandledThisProcess = false;
+    /** Process-once for post-install/update permission (independent of admin wave). */
+    private boolean installNotificationPermHandledThisProcess = false;
+    /**
+     * Ask-on-open: once per resume so mid-session Settings disable still re-prompts on return,
+     * without re-firing from feed refreshes in the same foreground period.
+     */
+    private boolean askOnOpenHandledThisResume = false;
+    /** Skips redundant {@code update_settings} for the same flag in one process. */
+    private Boolean lastSyncedNotificationFlagInProcess = null;
+    /** Request code for install + re-prompt POST_NOTIFICATIONS (ActivityCompat). */
+    private static final int REQ_POST_NOTIFICATIONS = 2901;
+    /** Pending result of {@link #requestNotificationPermission(boolean)}. */
+    private boolean pendingNotifPermViaAdminReprompt = false;
+    /**
+     * Campaign one-shot: only mark shown_wave / server ack after the OS permission
+     * result (or Settings handoff). Never burn the wave before the sheet appears.
+     */
+    private boolean pendingCampaignRepromptAck = false;
+    /**
+     * After a campaign soft/shown-only burn, Soft-Allow may still open the OS
+     * sheet — keep this so Accepted / Don't allow can be reported without a
+     * live pendingCampaignRepromptAck. Cleared on OS result or soft Not now.
+     */
+    private boolean campaignSoftAwaitingOsOutcome = false;
+    /** Avoid stacking multiple soft notification enable dialogs. */
+    private boolean notificationSettingsDialogShowing = false;
+    /**
+     * After the user taps Allow (or Open settings) on the soft notification dialog,
+     * suppress ask-on-open re-shows across the permission / Settings pause→resume
+     * cycle so ALLOW cannot loop on the same open. Cleared on real Home stop
+     * (not when leaving for the system permission UI / app notification Settings).
+     * Not set for Not now — that may ask again on the next resume per config.
+     */
+    private boolean notificationSoftAllowSettledThisOpen = false;
+    /** True while we expect pause/stop from POST_NOTIFICATIONS or Open settings. */
+    private boolean expectNotifSettingsOrPermReturn = false;
+    @Nullable private GreetingFeedCoordinator greetingFeedCoordinator;
+    /** Greeting slot refresh must use List origin — CF GET can HIT a prior-slot twin. */
+    private volatile boolean greetingQuietOriginPage0;
+    private int edgeEngagementHydrateGen;
+    private static final java.util.concurrent.ExecutorService EDGE_ENGAGEMENT_HYDRATE_EXEC =
+            java.util.concurrent.Executors.newSingleThreadExecutor(
+                    r -> {
+                        Thread t = new Thread(r, "EdgeEngagementHydrate");
+                        t.setPriority(Thread.NORM_PRIORITY - 2);
+                        return t;
+                    });
     private int adSeatRefreshPage = -1;
     private int adSeatRefreshReqPos = -1;
 
@@ -568,13 +992,16 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
         getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE);
         this.setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
 
-        MobileAds.initialize(this, initializationStatus -> {
-        });
+        setContentView(R.layout.activity_home_page);
+        getWindow().getDecorView().post(
+                () ->
+                        MobileAds.initialize(
+                                HomePage.this, initializationStatus -> {}));
 //        RequestConfiguration.Builder requestConfiguration=new RequestConfiguration.Builder().setTestDeviceIds(Arrays.asList("CEB66515B6C9B2ECD92786955DF252CD"));
 //        MobileAds.setRequestConfiguration(requestConfiguration.build());
-
-        setContentView(R.layout.activity_home_page);
-        EdgeDebugHud.attach(this);
+        View edgeHudHost = findViewById(R.id.edge_debug_hud_host);
+        EdgeDebugHud.attach(
+                this, edgeHudHost instanceof ViewGroup ? (ViewGroup) edgeHudHost : null);
         allsharedpreference = new Allsharedpreference(HomePage.this);
         Activity=this;
         activity=this;
@@ -616,9 +1043,18 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
         tvMagazineShareFooter = findViewById(R.id.tvMagazineShareFooter);
         if (layoutMagazineShareFooter != null) {
             layoutMagazineShareFooter.setOnClickListener(v -> {
-                writeButtonClick("User", type_firebase_button, current_time_firebase,
-                        draft_id_firebase, device_id_firebase, button_name_post);
-                onFooterCenterShareTapped();
+                try {
+                    int visibleIdx = getVisiblePostIndex();
+                    if (visibleIdx >= 0) {
+                        positionx = visibleIdx;
+                    }
+                    CallShareListener magListener = new CallShareListener();
+                    magListener.setShareInterfaceListener(adapter);
+                    magListener.triggerEvent();
+                    shareCurrentPostViaWhatsAppFooter();
+                } catch (Exception magEx) {
+                    magEx.printStackTrace();
+                }
             });
         }
 
@@ -629,6 +1065,7 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
         AudioManager audio = (AudioManager) getApplicationContext().getSystemService(Context.AUDIO_SERVICE);
 
         incomment();
+        registerHomePredictiveBack();
 
         //inpostarticales();
 
@@ -639,7 +1076,6 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
 
 
         bottomNavigationView = findViewById(R.id.nav_view);
-
 
         Window window = getWindow();
         window.clearFlags(WindowManager.LayoutParams.FLAG_TRANSLUCENT_STATUS);
@@ -671,6 +1107,10 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
         }
         try {
             setupLocalFeedChromeThin();
+        } catch (Exception ignored) {
+        }
+        try {
+            searchSession.bindContextBar();
         } catch (Exception ignored) {
         }
         try {
@@ -712,16 +1152,21 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
                 SHARE_ID = 0;
             }
         }
+        consumePendingSharePostFromPrefs();
+        applyLaunchPushStickyState(getIntent());
+        consumePendingPushPostFromPrefs(getIntent());
+        absorbPushFeedRouting(getIntent());
         if (getIntent().hasExtra("from")) {
             showLog("isUnreadPostsSelected set to true #7");
             if (getIntent().getStringExtra("from").equalsIgnoreCase("special")) {
                 showLog("isUnreadPostsSelected set to true #8");
-                SharedPrefsData.putBool(HomePage.this, Constants.isUnreadPostsSelected, true, Constants.PREF_NAME);
+                explicitSpecialOpen = true;
+                setFeedModeFlags(true, false);
             } else {
-                SharedPrefsData.putBool(HomePage.this, Constants.isUnreadPostsSelected, false, Constants.PREF_NAME);
+                setFeedModeFlags(false, false);
             }
         } else {
-            SharedPrefsData.putBool(HomePage.this, Constants.isUnreadPostsSelected, false, Constants.PREF_NAME);
+            setFeedModeFlags(false, false);
         }
 
         // if rewards gots then redirect to profile page
@@ -737,10 +1182,21 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
             finish();
         }
         showLog("ONCREATE CALLED");
-        if (sessionId.equals("0") || sessionId.equals("null")) {
+        try {
+            searchSession.applyFromIntent(getIntent());
+        } catch (Exception ignored) {
+        }
+        setStaticData();
+        if (searchSession.consumedColdOpen()) {
+            // Search_Stories fetch already started — skip default main-feed inlist.
+        } else if (shouldOpenLocalFeedForPush()) {
+            showLog("inlist from oncreate local push");
+            prepareLocalPushFeedOpen(false);
+            inlist(-1);
+        } else if (sessionId.equals("0") || sessionId.equals("null")) {
             isFromLocalArticles=false;
             showLog("inlist from oncreate 1");
-            inlist(0);
+            inlistWhenShareResolveReady(0, 0);
 
         } else {
 
@@ -873,6 +1329,11 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
         LocalBroadcastManager.getInstance(getContext()).registerReceiver(SURVEY_POLL,
                 new IntentFilter("SURVEY_POLL"));
 
+        LocalBroadcastManager.getInstance(getContext())
+                .registerReceiver(
+                        TYPOGRAPHY_APPLIED_RECEIVER,
+                        new IntentFilter(TypographyFeedSyncHelper.ACTION_TYPOGRAPHY_APPLIED));
+
         IntentFilter filter = new IntentFilter(ConnectivityManager.CONNECTIVITY_ACTION);
         receiver = new NetworkChangeReceiver();
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -901,16 +1362,9 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
                 layout_with_data.setVisibility(View.GONE);
                 comment_page.setVisibility(View.GONE);
 
-
-                last_post_id = 0;
-                skip = 0;
-                actual_skip = 0;
+                beginLocalDistrictFeedOpen(false);
                 category_id = -1;
                 isFromLocalArticles = true;
-                try {
-                    OpenPathCache.forceNextFeedNetwork(HomePage.this);
-                } catch (Exception ignored) {
-                }
                 inlist(-1);
 
                 writeButtonClick("User", type_firebase_button, current_time_firebase, draft_id_firebase, device_id_firebase, button_name_local);
@@ -932,15 +1386,20 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
                 layout_with_data.setVisibility(View.GONE);
                 comment_page.setVisibility(View.GONE);
 
+                setFeedModeFlags(false, false);
+                flashNewsModeActive = false;
+                localFeedFromDailyUpdates = false;
+                listAllArticlesGen++;
+                R2MainFeedHelper.cancelInflightFetches();
+                R2PushOpenHelper.cancelInflightFetches();
+            R2PostHelper.cancelInflightFetches();
+                clearMainPublicEdgePage0Satisfied();
+                cancelListAllArticlesCall();
                 last_post_id = 0;
                 skip = 0;
                 actual_skip = 0;
                 category_id = 0;
                 isFromLocalArticles = false;
-                try {
-                    OpenPathCache.forceNextFeedNetwork(HomePage.this);
-                } catch (Exception ignored) {
-                }
                 inlist(0);
 
                 writeButtonClick("User", type_firebase_button, current_time_firebase, draft_id_firebase, device_id_firebase, button_name_myfeed);
@@ -960,6 +1419,8 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
                 HomePage.this, Constants.Event_Status, Constants.PREF_NAME);
 
         bottomNavigationView.setOnNavigationItemSelectedListener(mOnNavigationItemSelectedListener);
+        bottomNavigationView.setOnNavigationItemReselectedListener(
+                mOnNavigationItemReselectedListener);
         // Long-press Daily Updates or Profile footer tab → Origin/CF call log.
         try {
             bottomNavigationView.post(this::wireOriginCallsFooterLongPress);
@@ -985,10 +1446,9 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
             hideShareCenterSlotChrome();
             ensureSpecialMenuIconAlwaysVisible();
             setupSpecialTabBulb();
-            repositionCenterFabForVisibleTabs();
+            scheduleRepositionCenterFabForVisibleTabs(0L);
             if (bottomNavigationView != null) {
                 bottomNavigationView.post(this::setupSpecialTabBulb);
-                bottomNavigationView.postDelayed(this::repositionCenterFabForVisibleTabs, 80);
             }
         } catch (Exception ignored) {
         }
@@ -1007,53 +1467,878 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
 
 
     }
-    public void showNotificationAlert(boolean showPopup){
-        if(showPopup){
-            if(Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU){
-                PermissionX.init(HomePage.this)
-                        .permissions(Manifest.permission.POST_NOTIFICATIONS)
-                        .onExplainRequestReason(new ExplainReasonCallback() {
-                            @Override
-                            public void onExplainReason(@NonNull ExplainScope scope, @NonNull List<String> deniedList) {
-                                scope.showRequestReasonDialog(deniedList, "Please allow notifications and don't miss out on important news", "OK", "Cancel");
-                            }
-                        })
-                        .onForwardToSettings(new ForwardToSettingsCallback() {
-                            @Override
-                            public void onForwardToSettings(@NonNull ForwardScope scope, @NonNull List<String> deniedList) {
-                                scope.showForwardToSettingsDialog(deniedList, "Please allow notifications manually from settings page and don't miss out on important news", "OK", "Cancel");
-
-                            }
-                        })
-                        .request(new RequestCallback() {
-                            @Override
-                            public void onResult(boolean allGranted, @NonNull List<String> grantedList, @NonNull List<String> deniedList) {
-                                if (allGranted) {
-
-                                } else {
-
-                                }
-                            }
-                        });
-
-            }
+    private boolean isSystemNotificationsEnabledSafe() {
+        try {
+            return NotificationManagerCompat.from(this).areNotificationsEnabled();
+        } catch (Exception e) {
+            return true;
         }
-
-
-
-//        if(true){
-//
-//            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-//                if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
-//                    //ActivityCompat.requestPermissions();
-//                    String[] permissions = new String[]{Manifest.permission.POST_NOTIFICATIONS};
-//                    ActivityCompat.requestPermissions(this, permissions, 289);
-//                }
-//            }
-//        }
-
     }
 
+    private boolean hasPostNotificationsPermission() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+            return true;
+        }
+        return checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
+                == PackageManager.PERMISSION_GRANTED;
+    }
+
+    private boolean hasEverAskedPostNotifications() {
+        if (SharedPrefsData.getBool(
+                getApplicationContext(),
+                Constants.NOTIFICATION_RUNTIME_EVER_ASKED,
+                Constants.PREF_NAME,
+                false)) {
+            return true;
+        }
+        return SharedPrefsData.getInt(
+                getApplicationContext(),
+                Constants.NOTIFICATION_RUNTIME_ASK_VERSION,
+                Constants.PREF_NAME) > 0;
+    }
+
+    private void markEverAskedPostNotifications() {
+        SharedPrefsData.putBool(
+                getApplicationContext(),
+                Constants.NOTIFICATION_RUNTIME_EVER_ASKED,
+                true,
+                Constants.PREF_NAME);
+        markNotificationRuntimeAskedVersion();
+    }
+
+    private boolean isAdminNotificationRepromptDue() {
+        // OS / runtime off is the product meaning of "notifications OFF" (Daily
+        // Updates bell). Server notification_flag often stays true after deny —
+        // do not require server due alone.
+        if (isSystemNotificationsEnabledSafe() && hasPostNotificationsPermission()) {
+            return false;
+        }
+        // Hard gate: one-time sending OFF → never treat as due (ignore sticky
+        // notification_reprompt_due prefs from a prior ON window).
+        boolean campaignActive = SharedPrefsData.getBool(
+                getApplicationContext(),
+                Constants.NOTIFICATION_REPROMPT_ENABLED,
+                Constants.PREF_NAME,
+                false);
+        if (!campaignActive) {
+            return false;
+        }
+        int globalWave = SharedPrefsData.getInt(
+                getApplicationContext(),
+                Constants.NOTIFICATION_REPROMPT_WAVE,
+                Constants.PREF_NAME);
+        int shownWave = SharedPrefsData.getInt(
+                getApplicationContext(),
+                Constants.NOTIFICATION_REPROMPT_SHOWN_WAVE,
+                Constants.PREF_NAME);
+        // Local one-shot: sheet already presented (or user responded) for this
+        // wave — never re-ask until admin bumps wave / new ON cycle.
+        if (globalWave > 0 && shownWave >= globalWave) {
+            return false;
+        }
+        boolean serverDue = SharedPrefsData.getBool(
+                getApplicationContext(),
+                Constants.NOTIFICATION_REPROMPT_DUE,
+                Constants.PREF_NAME,
+                false);
+        if (serverDue) {
+            return true;
+        }
+        // Campaign Active (splash/feed) + OS off + not yet shown this wave.
+        // Covers drafts whose notification_flag is still true while the tray is OFF.
+        return globalWave > 0 && shownWave < globalWave;
+    }
+
+    /**
+     * When both admin ask modes are OFF, drop sticky local due so resume/feed
+     * cannot re-fire from a prior one-time window.
+     */
+    private void clearStaleNotificationAskPrefsIfModesOff() {
+        boolean askOnOpen = isPromptNotificationsOnOpenEnabled();
+        boolean campaignActive = SharedPrefsData.getBool(
+                getApplicationContext(),
+                Constants.NOTIFICATION_REPROMPT_ENABLED,
+                Constants.PREF_NAME,
+                false);
+        if (askOnOpen || campaignActive) {
+            return;
+        }
+        clearNotificationRepromptDueLocal();
+    }
+
+    /** Persist that this campaign wave was already shown (survives process death). */
+    private void markNotificationRepromptShownLocally() {
+        int globalWave = SharedPrefsData.getInt(
+                getApplicationContext(),
+                Constants.NOTIFICATION_REPROMPT_WAVE,
+                Constants.PREF_NAME);
+        if (globalWave > 0) {
+            SharedPrefsData.putInt(
+                    getApplicationContext(),
+                    Constants.NOTIFICATION_REPROMPT_SHOWN_WAVE,
+                    globalWave,
+                    Constants.PREF_NAME);
+        }
+        clearNotificationRepromptDueLocal();
+    }
+
+    /**
+     * Home open: (1) admin wave re-prompt when due, (2) continuous ask-on-open when
+     * admin flag ON and OS notifications still off, (3) first-install
+     * POST_NOTIFICATIONS system sheet once if never requested yet — even when
+     * both admin modes are OFF. After that decision, both modes OFF → no
+     * Settings / soft re-ask spam. Location soft-ask remains
+     * {@link #maybeSoftRequestDraftGpsPermission}.
+     */
+    private void maybeRequestInstallAndRepromptPermissions() {
+        if (isFinishing() || isDestroyed()) return;
+        maybeRecoverPrematureRepromptAck();
+        clearStaleNotificationAskPrefsIfModesOff();
+        // Wave due wins once per process. If already handled (or feed already
+        // showed it), fall through so ask-on-open is not permanently blocked
+        // while notification_reprompt_due stays true in prefs.
+        if (isAdminNotificationRepromptDue() && !notificationRepromptHandledThisProcess) {
+            showNotificationAlert(false);
+            return;
+        }
+        if (isPromptNotificationsOnOpenEnabled()) {
+            maybePromptNotificationsOnOpen();
+            return;
+        }
+        // Both admin flags OFF → still show the OS sheet once on first install
+        // (never asked). After Don't allow / decided, no further auto-ask.
+        maybeRequestInstallNotificationPermission();
+    }
+
+    /**
+     * 3.41.92 burned {@code shown_wave} before the OS sheet appeared. Once per
+     * install of this fix, clear local shown so an Active campaign can ask again
+     * while notifications are still OFF.
+     */
+    private void maybeRecoverPrematureRepromptAck() {
+        final String migratedKey = "notif_reprompt_ack_after_sheet_v321";
+        if (SharedPrefsData.getBool(
+                getApplicationContext(), migratedKey, Constants.PREF_NAME, false)) {
+            return;
+        }
+        SharedPrefsData.putBool(
+                getApplicationContext(), migratedKey, true, Constants.PREF_NAME);
+        if (isSystemNotificationsEnabledSafe() && hasPostNotificationsPermission()) {
+            return;
+        }
+        boolean campaignActive = SharedPrefsData.getBool(
+                getApplicationContext(),
+                Constants.NOTIFICATION_REPROMPT_ENABLED,
+                Constants.PREF_NAME,
+                false);
+        int globalWave = SharedPrefsData.getInt(
+                getApplicationContext(),
+                Constants.NOTIFICATION_REPROMPT_WAVE,
+                Constants.PREF_NAME);
+        if (!campaignActive || globalWave <= 0) {
+            return;
+        }
+        SharedPrefsData.putInt(
+                getApplicationContext(),
+                Constants.NOTIFICATION_REPROMPT_SHOWN_WAVE,
+                0,
+                Constants.PREF_NAME);
+        SharedPrefsData.putBool(
+                getApplicationContext(),
+                Constants.NOTIFICATION_REPROMPT_DUE,
+                true,
+                Constants.PREF_NAME);
+    }
+
+    private boolean isPromptNotificationsOnOpenEnabled() {
+        return SharedPrefsData.getBool(
+                getApplicationContext(),
+                Constants.PROMPT_NOTIFICATIONS_ON_OPEN,
+                Constants.PREF_NAME,
+                false);
+    }
+
+    /**
+     * Admin continuous flag: once per resume, if system notifications (or
+     * POST_NOTIFICATIONS) are off → OS Allow/Don't allow when Android still shows it,
+     * else a soft in-app dialog over the feed (never auto-open Settings).
+     * Deny/dismiss does not block reading; next open/resume asks again while flag stays ON.
+     */
+    private void maybePromptNotificationsOnOpen() {
+        if (askOnOpenHandledThisResume) {
+            return;
+        }
+        boolean systemOn = isSystemNotificationsEnabledSafe();
+        boolean runtimeOk = hasPostNotificationsPermission();
+        if (systemOn && runtimeOk) {
+            // Already fully on — no prompt; do NOT set process-once so a later Settings
+            // disable + resume can still ask while the admin flag stays ON.
+            askOnOpenHandledThisResume = true;
+            ensureNotificationPrefAlignedWithSystem(false);
+            return;
+        }
+        askOnOpenHandledThisResume = true;
+        getWindow().getDecorView().postDelayed(() -> {
+            if (isFinishing() || isDestroyed()) return;
+            if (!isPromptNotificationsOnOpenEnabled()) return;
+            if (isSystemNotificationsEnabledSafe() && hasPostNotificationsPermission()) {
+                ensureNotificationPrefAlignedWithSystem(false);
+                return;
+            }
+            // force=true → OS dialog if allowed; else soft in-app dialog (no Settings jump).
+            requestNotificationPermission(true);
+            logNotificationPermissionAsk("HomePage", "ask_on_open", false);
+        }, 450L);
+    }
+
+    /**
+     * First install / never requested POST_NOTIFICATIONS: show the OS Allow /
+     * Don't allow sheet once. Independent of admin ask-on-open / one-time.
+     * After that decision, admin campaigns own any re-prompt.
+     */
+    private void maybeRequestInstallNotificationPermission() {
+        if (installNotificationPermHandledThisProcess || notificationRepromptHandledThisProcess) {
+            return;
+        }
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+            // Pre-13: ensure opt-in pref tracks system tray when not user-disabled.
+            ensureNotificationPrefAlignedWithSystem(false);
+            return;
+        }
+        if (hasPostNotificationsPermission()) {
+            ensureNotificationPrefAlignedWithSystem(false);
+            markNotificationRuntimeAskedVersion();
+            return;
+        }
+        // Already showed the system sheet (Allow or Don't allow) → do not
+        // re-ask via install when admin modes are OFF (no soft/Settings spam).
+        if (hasEverAskedPostNotifications()) {
+            return;
+        }
+        installNotificationPermHandledThisProcess = true;
+        getWindow().getDecorView().postDelayed(() -> {
+            if (isFinishing() || isDestroyed()) return;
+            if (hasPostNotificationsPermission()) {
+                ensureNotificationPrefAlignedWithSystem(false);
+                markNotificationRuntimeAskedVersion();
+                return;
+            }
+            if (hasEverAskedPostNotifications()) {
+                return;
+            }
+            requestNotificationPermission(false /* force / viaAdminReprompt */);
+            logNotificationPermissionAsk("HomePage", "install", false);
+        }, 450L);
+    }
+
+    private void markNotificationRuntimeAskedVersion() {
+        SharedPrefsData.putInt(
+                getApplicationContext(),
+                Constants.NOTIFICATION_RUNTIME_ASK_VERSION,
+                BuildConfig.VERSION_CODE,
+                Constants.PREF_NAME);
+    }
+
+    /**
+     * After OS grant: keep pref ON and sync server. Do not force OFF before user is asked.
+     */
+    private void ensureNotificationPrefAlignedWithSystem(boolean viaAdminReprompt) {
+        boolean systemOn = isSystemNotificationsEnabledSafe() && hasPostNotificationsPermission();
+        if (!systemOn) {
+            return;
+        }
+        boolean prefOn = SharedPrefsData.getBool(
+                getApplicationContext(),
+                Constants.NOTIFICATION_ENABLED,
+                Constants.PREF_NAME,
+                true);
+        boolean switchOn = SharedPrefsData.getBool(
+                getApplicationContext(),
+                Constants.switchNotification,
+                Constants.PREF_NAME,
+                true);
+        boolean repromptDue = SharedPrefsData.getBool(
+                getApplicationContext(),
+                Constants.NOTIFICATION_REPROMPT_DUE,
+                Constants.PREF_NAME,
+                false);
+        if (prefOn && switchOn && !viaAdminReprompt && !repromptDue) {
+            return;
+        }
+        syncNotificationFlagAfterReprompt(true, viaAdminReprompt);
+        SharedPrefsData.putBool(
+                getApplicationContext(),
+                Constants.NOTIFICATION_ENABLED,
+                true,
+                Constants.PREF_NAME);
+        SharedPrefsData.putBool(
+                getApplicationContext(),
+                Constants.switchNotification,
+                true,
+                Constants.PREF_NAME);
+    }
+
+    /**
+     * Shared install + admin ask path. Always use the first-install Play Store style
+     * POST_NOTIFICATIONS system sheet (Allow / Don't allow). Never the custom
+     * OPEN SETTINGS / NOT NOW / ALLOW AlertDialog.
+     */
+    private void requestNotificationPermission(boolean force) {
+        requestPostNotificationsPermission(force);
+    }
+
+    /** True when Android may still show the POST_NOTIFICATIONS system dialog. */
+    private boolean canShowPostNotificationsSystemDialog() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+            return false;
+        }
+        if (hasPostNotificationsPermission()) {
+            return false;
+        }
+        if (!hasEverAskedPostNotifications()) {
+            return true;
+        }
+        return ActivityCompat.shouldShowRequestPermissionRationale(
+                this, Manifest.permission.POST_NOTIFICATIONS);
+    }
+
+    private void requestPostNotificationsPermission(final boolean viaAdminReprompt) {
+        pendingNotifPermViaAdminReprompt = viaAdminReprompt;
+
+        // First-ever POST_NOTIFICATIONS (fresh install) always allowed — same
+        // as location. Admin ask-on-open / one-time are separate re-prompt paths.
+        // When both admin modes are OFF and we already asked once, do not
+        // requestPermissions or drop into soft/Settings.
+        final boolean firstInstallNeverAsked =
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+                        && !hasPostNotificationsPermission()
+                        && !hasEverAskedPostNotifications();
+        if (!viaAdminReprompt
+                && !isPromptNotificationsOnOpenEnabled()
+                && !isAdminNotificationRepromptDue()
+                && !pendingCampaignRepromptAck
+                && !firstInstallNeverAsked) {
+            return;
+        }
+
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+            // Pre-13: no POST_NOTIFICATIONS system sheet. Never dump to Settings
+            // as the "ask" — soft in-app dialog; Settings only on explicit tap.
+            if (isSystemNotificationsEnabledSafe()) {
+                finishPendingCampaignAckAccepted();
+                onNotificationPermissionGrantedFromReprompt(viaAdminReprompt);
+            } else {
+                // Soft ask presented → burn wave as shown-only (not Don't allow).
+                finishPendingCampaignAckShownOnly();
+                showSoftNotificationEnableDialog();
+            }
+            return;
+        }
+
+        if (hasPostNotificationsPermission()) {
+            if (isSystemNotificationsEnabledSafe()) {
+                finishPendingCampaignAckAccepted();
+                onNotificationPermissionGrantedFromReprompt(viaAdminReprompt);
+            } else {
+                // Tray master off with runtime granted: soft dialog; Settings only
+                // if the user taps Allow / Open settings.
+                finishPendingCampaignAckShownOnly();
+                showSoftNotificationEnableDialog();
+            }
+            return;
+        }
+
+        // Permanent deny: OS will not show Allow/Don't allow again. Soft dialog
+        // over the feed — never auto-open the system Allow notifications page.
+        // Burn wave as shown-only; Don't allow is only OS POST_NOTIFICATIONS deny.
+        if (hasEverAskedPostNotifications()
+                && !ActivityCompat.shouldShowRequestPermissionRationale(
+                        this, Manifest.permission.POST_NOTIFICATIONS)) {
+            markNotificationRuntimeAskedVersion();
+            finishPendingCampaignAckShownOnly();
+            showSoftNotificationEnableDialog();
+            return;
+        }
+
+        // Play Store / first-install system sheet (Allow / Don't allow).
+        launchPostNotificationsSystemDialog();
+    }
+
+    /** Shows the install-style POST_NOTIFICATIONS system dialog over the feed. */
+    private void launchPostNotificationsSystemDialog() {
+        markEverAskedPostNotifications();
+        expectNotifSettingsOrPermReturn = true;
+        try {
+            ActivityCompat.requestPermissions(
+                    this,
+                    new String[]{Manifest.permission.POST_NOTIFICATIONS},
+                    REQ_POST_NOTIFICATIONS);
+            // One-time: sheet was presented → local never-again for this wave
+            // even if the process dies before the user responds.
+            markCampaignShownOnSheetPresented();
+        } catch (Exception e) {
+            showLog("request POST_NOTIFICATIONS failed: " + e.getMessage());
+            expectNotifSettingsOrPermReturn = false;
+            // Do not burn campaign wave — leave pending so next open can retry.
+        }
+    }
+
+    /**
+     * One-time sending: once the OS sheet (or soft ask) is presented, burn local
+     * shown_wave immediately so reopen never re-asks until a new ON/wave cycle.
+     * Server ack with converted / Don't allow waits for
+     * {@link #finishPendingCampaignAckOutcome} or shown-only burn.
+     */
+    private void markCampaignShownOnSheetPresented() {
+        if (!pendingCampaignRepromptAck) {
+            return;
+        }
+        markNotificationRepromptShownLocally();
+    }
+
+    private void handlePostNotificationsPermissionResult(boolean granted) {
+        final boolean viaAdmin = pendingNotifPermViaAdminReprompt;
+        pendingNotifPermViaAdminReprompt = false;
+        expectNotifSettingsOrPermReturn = false;
+        // Permission UI always causes pause/resume — keep ask-on-open settled so
+        // we cannot immediately reappear after Allow/Deny.
+        askOnOpenHandledThisResume = true;
+        // Source-only Don't allow / Accepted: OS POST_NOTIFICATIONS result only.
+        if (granted) {
+            finishPendingCampaignAckAccepted();
+            notificationSoftAllowSettledThisOpen = false;
+            onNotificationPermissionGrantedFromReprompt(viaAdmin);
+            return;
+        }
+        finishPendingCampaignAckDontAllow();
+        // Sync before pref write so enabled != stored pref still reaches the server.
+        syncNotificationFlagAfterReprompt(false, false);
+        SharedPrefsData.putBool(
+                getApplicationContext(),
+                Constants.NOTIFICATION_ENABLED,
+                false,
+                Constants.PREF_NAME);
+        // Soft-Allow → OS Don't allow: stay dismissed for this open (no soft loop).
+        // Next real background→resume may ask again while admin ask-on-open is ON.
+        notificationSoftAllowSettledThisOpen = true;
+    }
+
+    /** One-time: user Allowed (or already fully ON). */
+    private void finishPendingCampaignAckAccepted() {
+        finishPendingCampaignAckOutcome(/*accepted*/ true, /*dontAllow*/ false);
+    }
+
+    /** One-time: user tapped Don't allow on the OS POST_NOTIFICATIONS sheet. */
+    private void finishPendingCampaignAckDontAllow() {
+        finishPendingCampaignAckOutcome(/*accepted*/ false, /*dontAllow*/ true);
+    }
+
+    /**
+     * Soft / permanent-deny / pre-13: burn the wave so we do not re-ask, but do
+     * not count as Accepted or Don't allow (no OS Allow/Don't allow answer).
+     */
+    private void finishPendingCampaignAckShownOnly() {
+        if (!pendingCampaignRepromptAck) {
+            return;
+        }
+        pendingCampaignRepromptAck = false;
+        // Soft Allow may still present the OS sheet — keep outcome reporting armed.
+        campaignSoftAwaitingOsOutcome = true;
+        markNotificationRepromptShownLocally();
+        ackNotificationReprompt(
+                false,
+                false,
+                false,
+                "HomePage",
+                "campaign",
+                /*reportOutcome*/ false,
+                /*dontAllow*/ false);
+    }
+
+    /**
+     * Persist campaign outcome after OS Allow / Don't allow.
+     * Soft-Allow may have already burned the wave as shown-only; still report
+     * Accepted / Don't allow when the OS sheet returns for that campaign.
+     */
+    private void finishPendingCampaignAckOutcome(boolean accepted, boolean dontAllow) {
+        final boolean report =
+                pendingCampaignRepromptAck || campaignSoftAwaitingOsOutcome;
+        pendingCampaignRepromptAck = false;
+        campaignSoftAwaitingOsOutcome = false;
+        if (!report) {
+            // Ask-on-open / install OS deny — do not write one-time hub outcomes.
+            return;
+        }
+        markNotificationRepromptShownLocally();
+        ackNotificationReprompt(
+                accepted,
+                false,
+                accepted,
+                "HomePage",
+                "campaign",
+                /*reportOutcome*/ true,
+                dontAllow);
+    }
+
+    /**
+     * Soft in-app prompt when Android will not show Allow / Don't allow again
+     * (permanent deny, pre-13, or tray toggled off while runtime is still granted).
+     * Primary Allow retries the OS dialog when possible; Open settings is optional.
+     * Never auto-starts Settings — only if the user taps that button.
+     */
+    private void showSoftNotificationEnableDialog() {
+        if (isFinishing() || isDestroyed()) return;
+        if (notificationSettingsDialogShowing) return;
+        if (notificationSoftAllowSettledThisOpen) return;
+        if (isSystemNotificationsEnabledSafe() && hasPostNotificationsPermission()) {
+            ensureNotificationPrefAlignedWithSystem(pendingNotifPermViaAdminReprompt);
+            return;
+        }
+        notificationSettingsDialogShowing = true;
+        final boolean needSettingsForTray =
+                hasPostNotificationsPermission() && !isSystemNotificationsEnabledSafe();
+        try {
+            AlertDialog.Builder builder = new AlertDialog.Builder(this)
+                    .setTitle(R.string.app_name)
+                    .setMessage(
+                            needSettingsForTray
+                                    ? "Notifications are turned off in system settings. Enable them to get breaking news alerts — or keep reading."
+                                    : "Allow notifications to get breaking news alerts? You can keep reading either way.")
+                    .setPositiveButton(
+                            "Allow",
+                            (dialog, which) -> {
+                                // Advance state for this open so pause→resume from the
+                                // OS dialog / Settings cannot re-show this soft prompt.
+                                notificationSoftAllowSettledThisOpen = true;
+                                askOnOpenHandledThisResume = true;
+                                if (needSettingsForTray) {
+                                    expectNotifSettingsOrPermReturn = true;
+                                    campaignSoftAwaitingOsOutcome = false;
+                                    openAppNotificationSettingsForReprompt();
+                                    return;
+                                }
+                                if (canShowPostNotificationsSystemDialog()) {
+                                    expectNotifSettingsOrPermReturn = true;
+                                    pendingNotifPermViaAdminReprompt = true;
+                                    // Keep campaignSoftAwaitingOsOutcome if set by
+                                    // shown-only burn so OS Deny/Allow is counted.
+                                    launchPostNotificationsSystemDialog();
+                                    return;
+                                }
+                                // OS will not show POST_NOTIFICATIONS again — open
+                                // Settings once from this user tap (not a loop).
+                                campaignSoftAwaitingOsOutcome = false;
+                                expectNotifSettingsOrPermReturn = true;
+                                openAppNotificationSettingsForReprompt();
+                            })
+                    .setNeutralButton(
+                            "Open settings",
+                            (dialog, which) -> {
+                                notificationSoftAllowSettledThisOpen = true;
+                                askOnOpenHandledThisResume = true;
+                                // Leaving for Settings — not an OS Don't allow.
+                                campaignSoftAwaitingOsOutcome = false;
+                                expectNotifSettingsOrPermReturn = true;
+                                openAppNotificationSettingsForReprompt();
+                            })
+                    .setNegativeButton(
+                            "Not now",
+                            (dialog, which) -> {
+                                // Dismiss until next open/resume — do not settle Allow.
+                                // Shown-only burn already sent; no Don't allow.
+                                campaignSoftAwaitingOsOutcome = false;
+                                askOnOpenHandledThisResume = true;
+                            })
+                    .setOnDismissListener(d -> notificationSettingsDialogShowing = false);
+            builder.show();
+        } catch (Exception e) {
+            // Do NOT auto-open Settings on dialog failure — leave user on the feed.
+            notificationSettingsDialogShowing = false;
+            showLog("soft notification dialog failed: " + e.getMessage());
+        }
+    }
+
+    /** Only called after an explicit user tap on Open settings / Allow→Settings. */
+    private void openAppNotificationSettingsForReprompt() {
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                Intent intent = new Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS);
+                intent.putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, getPackageName());
+                startActivity(intent);
+            } else {
+                Intent intent = new Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
+                intent.setData(Uri.parse("package:" + getPackageName()));
+                startActivity(intent);
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    public void showNotificationAlert(boolean showPopup){
+        boolean due = isAdminNotificationRepromptDue();
+        // showPopup is campaign-only from feed (legacy daily prompt removed server-side).
+        // Ignore feed showPopup when this wave was already shown locally, or when
+        // one-time sending is OFF.
+        boolean campaignActive = SharedPrefsData.getBool(
+                getApplicationContext(),
+                Constants.NOTIFICATION_REPROMPT_ENABLED,
+                Constants.PREF_NAME,
+                false);
+        int globalWave = SharedPrefsData.getInt(
+                getApplicationContext(),
+                Constants.NOTIFICATION_REPROMPT_WAVE,
+                Constants.PREF_NAME);
+        int shownWave = SharedPrefsData.getInt(
+                getApplicationContext(),
+                Constants.NOTIFICATION_REPROMPT_SHOWN_WAVE,
+                Constants.PREF_NAME);
+        boolean alreadyShownThisWave = globalWave > 0 && shownWave >= globalWave;
+        boolean shouldConsider =
+                due || (campaignActive && showPopup && !alreadyShownThisWave);
+        if (!shouldConsider) {
+            return;
+        }
+        // Once per process — do not re-ask on every feed refresh.
+        if (notificationRepromptHandledThisProcess) {
+            return;
+        }
+
+        boolean systemOn = isSystemNotificationsEnabledSafe();
+        boolean prefOn = SharedPrefsData.getBool(
+                getApplicationContext(),
+                Constants.NOTIFICATION_ENABLED,
+                Constants.PREF_NAME,
+                true);
+        boolean fullyOn = systemOn && prefOn && hasPostNotificationsPermission();
+        // Feed campaign alert must ack even if local due pref was already cleared.
+        final boolean isAdminDue =
+                due || (campaignActive && showPopup && !alreadyShownThisWave);
+
+        // Fully enabled: clear due without dialog (only once for this wave).
+        if (fullyOn) {
+            notificationRepromptHandledThisProcess = true;
+            installNotificationPermHandledThisProcess = true;
+            markNotificationRuntimeAskedVersion();
+            if (isAdminDue) {
+                markNotificationRepromptShownLocally();
+                ackNotificationReprompt(false, true, true, "HomePage", "campaign");
+            }
+            ensureNotificationPrefAlignedWithSystem(isAdminDue);
+            return;
+        }
+
+        notificationRepromptHandledThisProcess = true;
+        installNotificationPermHandledThisProcess = true;
+        // pending until sheet presented / soft dialog / result — then
+        // markCampaignShownOnSheetPresented or finishPendingCampaignAck*.
+        pendingCampaignRepromptAck = isAdminDue;
+
+        // Keep draft flag aligned with OS OFF so server due matches next splash.
+        if (!isSystemNotificationsEnabledSafe() || !hasPostNotificationsPermission()) {
+            syncNotificationFlagAfterReprompt(false, false);
+            SharedPrefsData.putBool(
+                    getApplicationContext(),
+                    Constants.NOTIFICATION_ENABLED,
+                    false,
+                    Constants.PREF_NAME);
+        }
+
+        // Admin force: install-style OS dialog when Android can show it; else
+        // soft in-app dialog (never auto-open Settings as the ask).
+        requestNotificationPermission(true);
+    }
+
+    private void clearNotificationRepromptDueLocal() {
+        SharedPrefsData.putBool(
+                getApplicationContext(),
+                Constants.NOTIFICATION_REPROMPT_DUE,
+                false,
+                Constants.PREF_NAME);
+    }
+
+    private void onNotificationPermissionGrantedFromReprompt(boolean viaAdminReprompt) {
+        // Sync before pref write so grant/deny always POST when local pref was OFF.
+        syncNotificationFlagAfterReprompt(true, viaAdminReprompt);
+        SharedPrefsData.putBool(
+                getApplicationContext(),
+                Constants.NOTIFICATION_ENABLED,
+                true,
+                Constants.PREF_NAME);
+        SharedPrefsData.putBool(
+                getApplicationContext(),
+                Constants.switchNotification,
+                true,
+                Constants.PREF_NAME);
+    }
+
+    private void ackNotificationReprompt(
+            boolean converted,
+            boolean alreadyEnabled,
+            boolean notificationFlagOn,
+            String screen,
+            String reason) {
+        ackNotificationReprompt(
+                converted,
+                alreadyEnabled,
+                notificationFlagOn,
+                screen,
+                reason,
+                /*reportOutcome*/ false,
+                /*dontAllow*/ false);
+    }
+
+    /**
+     * @param reportOutcome when true, send accepted/denied for hub Accepted /
+     *     Don't allow counts (OS sheet only). Shown-only burns omit outcomes.
+     */
+    private void ackNotificationReprompt(
+            boolean converted,
+            boolean alreadyEnabled,
+            boolean notificationFlagOn,
+            String screen,
+            String reason,
+            boolean reportOutcome,
+            boolean dontAllow) {
+        try {
+            int draftId = SharedPrefsData.getInt(
+                    getApplicationContext(), Constants.DraftID, Constants.PREF_NAME);
+            if (draftId <= 0) return;
+            LanguageSelectionRequest requestModel = new LanguageSelectionRequest();
+            requestModel.setDraftId(draftId);
+            requestModel.setConverted(converted);
+            requestModel.setAlreadyEnabled(alreadyEnabled);
+            // One-time send outcome (source-only): OS Allow → accepted; OS Don't
+            // allow → denied. Soft/shown-only burns leave both unset.
+            if (reportOutcome && !alreadyEnabled) {
+                requestModel.setAccepted(converted && !dontAllow);
+                requestModel.setDenied(dontAllow);
+            }
+            if (notificationFlagOn || converted) {
+                requestModel.setNotificationFlag(true);
+            } else if (dontAllow || (!converted && !alreadyEnabled && reportOutcome)) {
+                requestModel.setNotificationFlag(false);
+            }
+            if (screen != null && !screen.isEmpty()) {
+                requestModel.setScreen(screen);
+            }
+            if (reason != null && !reason.isEmpty()) {
+                requestModel.setReason(reason);
+            }
+            int wave = SharedPrefsData.getInt(
+                    getApplicationContext(),
+                    Constants.NOTIFICATION_REPROMPT_WAVE,
+                    Constants.PREF_NAME);
+            if (wave > 0) {
+                requestModel.setWave(wave);
+            }
+            String jsonString = new Gson().toJson(requestModel);
+            String encrpt_data = encrypt(jsonString);
+            EncritonRequestData body = new EncritonRequestData();
+            body.setData(encrpt_data);
+            JsonObject payload = new Gson().toJsonTree(body).getAsJsonObject();
+            APIService apiService = RestApiClient.getClient().create(APIService.class);
+            apiService.ack_notification_reprompt("v3", payload).enqueue(new Callback<EncreptionRequest>() {
+                @Override
+                public void onResponse(Call<EncreptionRequest> call, Response<EncreptionRequest> response) {
+                }
+
+                @Override
+                public void onFailure(Call<EncreptionRequest> call, Throwable t) {
+                }
+            });
+        } catch (Exception e) {
+            showLog("ack reprompt failed: " + e.getMessage());
+        }
+    }
+
+    /** Best-effort analytics for non-campaign permission prompts (hub by-screen stats). */
+    private void logNotificationPermissionAsk(String screen, String reason, boolean converted) {
+        try {
+            int draftId = SharedPrefsData.getInt(
+                    getApplicationContext(), Constants.DraftID, Constants.PREF_NAME);
+            if (draftId <= 0) return;
+            LanguageSelectionRequest requestModel = new LanguageSelectionRequest();
+            requestModel.setDraftId(draftId);
+            requestModel.setScreen(screen != null ? screen : "HomePage");
+            requestModel.setReason(reason != null ? reason : "other");
+            requestModel.setConverted(converted);
+            int wave = SharedPrefsData.getInt(
+                    getApplicationContext(),
+                    Constants.NOTIFICATION_REPROMPT_WAVE,
+                    Constants.PREF_NAME);
+            if (wave > 0) {
+                requestModel.setWave(wave);
+            }
+            String jsonString = new Gson().toJson(requestModel);
+            String encrpt_data = encrypt(jsonString);
+            EncritonRequestData body = new EncritonRequestData();
+            body.setData(encrpt_data);
+            JsonObject payload = new Gson().toJsonTree(body).getAsJsonObject();
+            APIService apiService = RestApiClient.getClient().create(APIService.class);
+            apiService.log_notification_permission_ask("v3", payload).enqueue(new Callback<EncreptionRequest>() {
+                @Override
+                public void onResponse(Call<EncreptionRequest> call, Response<EncreptionRequest> response) {
+                }
+
+                @Override
+                public void onFailure(Call<EncreptionRequest> call, Throwable t) {
+                }
+            });
+        } catch (Exception e) {
+            showLog("log notif ask failed: " + e.getMessage());
+        }
+    }
+
+    private void syncNotificationFlagAfterReprompt(boolean enabled, boolean viaReprompt) {
+        try {
+            boolean prefOn = SharedPrefsData.getBool(
+                    getApplicationContext(),
+                    Constants.NOTIFICATION_ENABLED,
+                    Constants.PREF_NAME,
+                    true);
+            boolean repromptDue = SharedPrefsData.getBool(
+                    getApplicationContext(),
+                    Constants.NOTIFICATION_REPROMPT_DUE,
+                    Constants.PREF_NAME,
+                    false);
+            if (!viaReprompt && !repromptDue) {
+                if (enabled == prefOn) {
+                    return;
+                }
+                if (lastSyncedNotificationFlagInProcess != null
+                        && lastSyncedNotificationFlagInProcess == enabled) {
+                    return;
+                }
+            }
+            LanguageSelectionRequest requestModel = new LanguageSelectionRequest();
+            requestModel.setDraftId(
+                    SharedPrefsData.getInt(
+                            getApplicationContext(), Constants.DraftID, Constants.PREF_NAME));
+            requestModel.setProperty("notification_flag");
+            requestModel.setValue(enabled);
+            if (viaReprompt) {
+                requestModel.setViaReprompt(true);
+            }
+            String jsonString = new Gson().toJson(requestModel);
+            String encrpt_data = encrypt(jsonString);
+            EncritonRequestData body = new EncritonRequestData();
+            body.setData(encrpt_data);
+            JsonObject payload = new Gson().toJsonTree(body).getAsJsonObject();
+            APIService apiService = RestApiClient.getClient().create(APIService.class);
+            lastSyncedNotificationFlagInProcess = enabled;
+            apiService.update_settings("v3", payload).enqueue(new Callback<EncreptionRequest>() {
+                @Override
+                public void onResponse(Call<EncreptionRequest> call, Response<EncreptionRequest> response) {
+                }
+
+                @Override
+                public void onFailure(Call<EncreptionRequest> call, Throwable t) {
+                }
+            });
+        } catch (Exception e) {
+            showLog("update notif after reprompt failed: " + e.getMessage());
+        }
+    }
     private void sendNotification(String title) {
         RemoteViews collapsedView = new RemoteViews(context.getPackageName(), R.layout.download_video_notification);
         final Uri uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION);
@@ -1136,6 +2421,9 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
 
     /** Stable reqPos key for native pool ↔ feed ad row matching. */
     private int resolveFeedAdSeatReqPosition(int listIndex, @Nullable ModelClass.Datum seat) {
+        if (FeedAdConfig.isFixedAdPosition(listIndex)) {
+            return FeedAdConfig.seatReqPositionForListIndex(listIndex);
+        }
         if (seat != null) {
             Integer req = seat.getAd_req_position();
             if (req != null && req > 0) {
@@ -1153,32 +2441,68 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
         if (seat == null) {
             return;
         }
-        Integer req = seat.getAd_req_position();
-        if (req != null && req > 0) {
-            return;
-        }
         try {
+            if (FeedAdConfig.isFixedAdPosition(listIndex)) {
+                int expected = FeedAdConfig.seatReqPositionForListIndex(listIndex);
+                Integer req = seat.getAd_req_position();
+                if (req == null || req != expected) {
+                    seat.setAd_req_position(expected);
+                }
+                int nextExpected = FeedAdConfig.nextSeatReqPositionForListIndex(listIndex);
+                if (seat.getNext_ad_req_position() != nextExpected) {
+                    seat.setNext_ad_req_position(nextExpected);
+                }
+                return;
+            }
+            Integer req = seat.getAd_req_position();
+            if (req != null && req > 0) {
+                return;
+            }
             seat.setAd_req_position(resolveFeedAdSeatReqPosition(listIndex, seat));
         } catch (Exception ignored) {
         }
     }
 
     private void loadAds(String ad_code, Integer ad_req_position, String ad_type) {
-        loadAds(ad_code, ad_req_position, ad_type, false);
+        loadAds(ad_code, ad_req_position, ad_type, false, false);
+    }
+
+    private void loadAds(String ad_code, Integer ad_req_position, String ad_type,
+                         boolean replaceExisting) {
+        loadAds(ad_code, ad_req_position, ad_type, replaceExisting, false);
     }
 
     /**
      * @param replaceExisting when true (stay-on-seat refresh), force a new AdLoader
      *                        even if this reqPos already has a creative; on fail keep
      *                        the previous fill. Always respects the one-in-flight cap.
+     * @param prefetchLookahead when true (2-ahead seat warm), never defer for flip settle.
      */
     private void loadAds(String ad_code, Integer ad_req_position, String ad_type,
-                         boolean replaceExisting) {
+                         boolean replaceExisting, boolean prefetchLookahead) {
+        loadAds(ad_code, ad_req_position, ad_type, replaceExisting, prefetchLookahead, -1);
+    }
+
+    /**
+     * @param prefetchSeatIndex Flip list index when {@code prefetchLookahead}; used for HUD only.
+     */
+    private void loadAds(String ad_code, Integer ad_req_position, String ad_type,
+                         boolean replaceExisting, boolean prefetchLookahead,
+                         int prefetchSeatIndex) {
         if (isSpecialFeedActive()) {
             flipAdLog("loadAds skip special feed active");
             return;
         }
-        if (shouldDeferAdWork()) {
+        if (!prefetchLookahead && shouldDeferAdWork()) {
+            if (ad_req_position != null) {
+                synchronized (feedNativeSeatLoadDeferred) {
+                    if (feedNativeSeatLoadDeferred.contains(ad_req_position)) {
+                        flipAdLog("loadAds skip duplicate defer pos=" + ad_req_position);
+                        return;
+                    }
+                    feedNativeSeatLoadDeferred.add(ad_req_position);
+                }
+            }
             long wait = Math.max(80L, FlipAdWorkGate.millisUntilAdWorkSafe() + 40L);
             flipAdLog("loadAds deferred (flip settle) reqPos=" + ad_req_position
                     + " retryInMs=" + wait);
@@ -1187,36 +2511,59 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
             final String deferAdType = ad_type;
             final boolean deferReplace = replaceExisting;
             new Handler(Looper.getMainLooper()).postDelayed(
-                    () -> loadAds(deferAdCode, deferReqPos, deferAdType, deferReplace), wait);
+                    () -> {
+                        if (deferReqPos != null) {
+                            synchronized (feedNativeSeatLoadDeferred) {
+                                feedNativeSeatLoadDeferred.remove(deferReqPos);
+                            }
+                        }
+                        loadAds(deferAdCode, deferReqPos, deferAdType, deferReplace, false);
+                    },
+                    wait);
             return;
         }
         if (ad_req_position == null) {
             flipAdLog("loadAds skip null reqPos");
             return;
         }
-        if (isFeedNativeSeatRequestInFlight(ad_req_position)) {
+        if (!tryAcquireFeedNativeSeatRequestInFlight(ad_req_position)) {
             flipAdLog("loadAds skip AdLoader in flight pos=" + ad_req_position);
+            if (prefetchLookahead) {
+                clearFeedNativePrefetchArm(ad_req_position);
+            }
             return;
         }
         if (ad_type == null) {
             ad_type = "google";
         }
-        flipAdLog("loadAds start type=" + ad_type + " reqPos=" + ad_req_position
+        if (ad_type.equalsIgnoreCase("google")) {
+            ad_code = FeedAdConfig.resolveLoadUnitId(this, ad_code);
+        }
+        showLog("loadAds start type=" + ad_type + " reqPos=" + ad_req_position
                 + " unit=" + ad_code + " replace=" + replaceExisting);
         if (ad_type.equalsIgnoreCase("google")) {
             if (!replaceExisting && isFeedNativeSeatLoaded(ad_req_position)) {
                 flipAdLog("loadAds skip creative already loaded pos=" + ad_req_position
                         + " → rebind");
+                clearFeedNativePrefetchArm(ad_req_position);
+                clearFeedNativeSeatRequestInFlight(ad_req_position);
                 rebindAdsScreenAfterNativeLoad(ad_req_position);
                 return;
             }
-            loadGoogleAds(ad_code, ad_req_position, 0, replaceExisting);
+            loadGoogleAds(
+                    ad_code,
+                    ad_req_position,
+                    0,
+                    replaceExisting,
+                    prefetchLookahead,
+                    prefetchSeatIndex);
         } else {
             if (!replaceExisting
                     && nativeFBAdArray != null
                     && nativeFBAdArray.contains(ad_req_position)) {
                 flipAdLog("loadAds skip fb creative already loaded pos=" + ad_req_position
                         + " → rebind");
+                clearFeedNativeSeatRequestInFlight(ad_req_position);
                 rebindAdsScreenAfterNativeLoad(ad_req_position);
                 return;
             }
@@ -1231,8 +2578,138 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
         }
     }
 
+    public boolean isFeedNativeSeatRequestInFlightForAdapter(int reqPos) {
+        return reqPos > 0 && isFeedNativeSeatRequestInFlight(reqPos);
+    }
+
+    /** Legacy pool keys before seatReqPositionForListIndex (list index 2 used as reqPos 2). */
+    private static int feedNativePoolAliasReqPos(int reqPos) {
+        if (reqPos == 1) {
+            return 2;
+        }
+        if (reqPos == 2) {
+            return 1;
+        }
+        return -1;
+    }
+
+    private boolean feedNativePoolContains(int reqPos) {
+        if (nativeGoogleAdArray == null) {
+            return false;
+        }
+        if (nativeGoogleAdArray.contains(reqPos)) {
+            return true;
+        }
+        int alias = feedNativePoolAliasReqPos(reqPos);
+        return alias > 0 && nativeGoogleAdArray.contains(alias);
+    }
+
     private boolean isFeedNativeSeatLoaded(int reqPos) {
-        return nativeGoogleAdArray != null && nativeGoogleAdArray.contains(reqPos);
+        if (!feedNativePoolContains(reqPos)) {
+            return false;
+        }
+        FlipGoogleNativeAds packed = findFeedNativePoolEntry(reqPos);
+        if (packed == null || packed.getAd() == null) {
+            nativeGoogleAdArray.remove(Integer.valueOf(reqPos));
+            return false;
+        }
+        if (isFeedNativePoolEntryExpired(packed)) {
+            evictFeedNativePoolSeat(reqPos);
+            return false;
+        }
+        return true;
+    }
+
+    @Nullable
+    private static FlipGoogleNativeAds findFeedNativePoolEntry(int reqPos) {
+        FlipGoogleNativeAds hit = findFeedNativePoolEntryExact(reqPos);
+        if (hit != null) {
+            return hit;
+        }
+        int alias = feedNativePoolAliasReqPos(reqPos);
+        if (alias > 0) {
+            return findFeedNativePoolEntryExact(alias);
+        }
+        return null;
+    }
+
+    @Nullable
+    private static FlipGoogleNativeAds findFeedNativePoolEntryExact(int reqPos) {
+        if (nativeGoogleAdList == null || nativeGoogleAdList.isEmpty()) {
+            return null;
+        }
+        for (int i = 0; i < nativeGoogleAdList.size(); i++) {
+            FlipGoogleNativeAds packed = nativeGoogleAdList.get(i);
+            if (packed != null && packed.getReqPos() == reqPos) {
+                return packed;
+            }
+        }
+        return null;
+    }
+
+    public static boolean isFeedNativePoolEntryExpired(@NonNull FlipGoogleNativeAds packed) {
+        long loadedAt = packed.getLoadedAtMs();
+        if (loadedAt <= 0L) {
+            packed.setLoadedAtMs(System.currentTimeMillis());
+            return false;
+        }
+        return System.currentTimeMillis() - loadedAt > FEED_NATIVE_AD_MAX_AGE_MS;
+    }
+
+    /** Destroy and remove only the Google native pooled for {@code reqPos}. */
+    public static void evictFeedNativePoolSeat(int reqPos) {
+        try {
+            if (nativeGoogleAdList != null) {
+                for (int i = nativeGoogleAdList.size() - 1; i >= 0; i--) {
+                    FlipGoogleNativeAds packed = nativeGoogleAdList.get(i);
+                    if (packed == null || packed.getReqPos() != reqPos) {
+                        continue;
+                    }
+                    if (packed.getAd() != null) {
+                        try {
+                            packed.getAd().destroy();
+                        } catch (Exception ignored) {
+                        }
+                        packed.setAd(null);
+                    }
+                    nativeGoogleAdList.remove(i);
+                }
+            }
+            if (nativeGoogleAdArray != null) {
+                nativeGoogleAdArray.remove(Integer.valueOf(reqPos));
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    /** FlipperAdapter paint path after evicting a stale pool entry. */
+    public void requestFeedNativeSeatReload(@Nullable String adCode, int adReqPos) {
+        if (TextUtils.isEmpty(adCode) || adReqPos <= 0 || isFinishing() || isDestroyed()) {
+            return;
+        }
+        if (isFeedNativeSeatRequestInFlight(adReqPos)) {
+            return;
+        }
+        synchronized (feedNativeSeatLoadDeferred) {
+            if (feedNativeSeatLoadDeferred.contains(adReqPos)) {
+                return;
+            }
+        }
+        final String unit = FeedAdConfig.resolveLoadUnitId(this, adCode);
+        try {
+            if (NativeAdCacheCoordinator.get().isInFlight("google", unit, adReqPos)) {
+                return;
+            }
+        } catch (Exception ignored) {
+        }
+        if (isFeedNativeSeatLoaded(adReqPos)) {
+            rebindAdsScreenAfterNativeLoad(adReqPos);
+            return;
+        }
+        try {
+            loadAds(unit, adReqPos, "google");
+        } catch (Exception ignored) {
+        }
     }
 
     /** True when preload/on-settle already has a creative for this seat (no AdLoader). */
@@ -1249,9 +2726,26 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
         }
     }
 
+    /** Atomically claim seat load slot (preload + settle + getView kick). */
+    private boolean tryAcquireFeedNativeSeatRequestInFlight(int reqPos) {
+        synchronized (feedNativeAdSeatsInFlight) {
+            if (feedNativeAdSeatsInFlight.contains(reqPos)) {
+                return false;
+            }
+            feedNativeAdSeatsInFlight.add(reqPos);
+            return true;
+        }
+    }
+
     private void clearFeedNativeSeatRequestInFlight(int reqPos) {
         synchronized (feedNativeAdSeatsInFlight) {
             feedNativeAdSeatsInFlight.remove(reqPos);
+        }
+    }
+
+    private void clearFeedNativePrefetchArm(int reqPos) {
+        synchronized (feedNativePrefetchArmedReqPos) {
+            feedNativePrefetchArmedReqPos.remove(reqPos);
         }
     }
 
@@ -1280,38 +2774,126 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
 
     private void loadGoogleAds(String adCode, Integer ad_req_position, int reqType,
                                boolean replaceExisting) {
-        if(reqType==0){
-            loadAdLoader(adCode, ad_req_position, replaceExisting);
-        }else if(reqType==1){
-            loadInterstitialAd(adCode,ad_req_position);
+        loadGoogleAds(adCode, ad_req_position, reqType, replaceExisting, false, -1);
+    }
+
+    private void loadGoogleAds(String adCode, Integer ad_req_position, int reqType,
+                               boolean replaceExisting, boolean prefetchWarm,
+                               int prefetchSeatIndex) {
+        if (reqType == 0) {
+            loadAdLoader(adCode, ad_req_position, replaceExisting, prefetchWarm, prefetchSeatIndex);
+        } else if (reqType == 1) {
+            loadInterstitialAd(adCode, ad_req_position);
         }
         showLog("Ad2 loading");
     }
 
     private void loadAdLoader(String adCode, Integer ad_req_position) {
-        loadAdLoader(adCode, ad_req_position, false);
+        loadAdLoader(adCode, ad_req_position, false, false, -1);
     }
 
     private void loadAdLoader(String adCode, Integer ad_req_position, boolean replaceExisting) {
-        if (TextUtils.isEmpty(adCode) || ad_req_position == null) {
-            showLog("loadAdLoader skip empty unit/pos");
+        loadAdLoader(adCode, ad_req_position, replaceExisting, false, -1);
+    }
+
+    private void loadAdLoader(String adCode, Integer ad_req_position, boolean replaceExisting,
+                              boolean prefetchWarm, int prefetchSeatIndex) {
+        if (ad_req_position == null) {
+            showLog("loadAdLoader skip null pos");
             return;
         }
-        if (isFeedNativeSeatRequestInFlight(ad_req_position)) {
-            showLog("loadAdLoader skip — request already in flight pos=" + ad_req_position);
+        final String loadUnitId = FeedAdConfig.resolveLoadUnitId(HomePage.this, adCode);
+        if (TextUtils.isEmpty(loadUnitId)
+                || !FeedAdConfig.isValidFeedNativeUnitId(loadUnitId)) {
+            showLog("loadAdLoader skip invalid unit pos=" + ad_req_position);
+            clearFeedNativeSeatRequestInFlight(ad_req_position);
             return;
+        }
+        if (!replaceExisting) {
+            synchronized (feedNativeAttemptedReqPos) {
+                if (feedNativeAttemptedReqPos.contains(ad_req_position)) {
+                    flipAdLog("loadAdLoader skip attempted reqPos=" + ad_req_position);
+                    clearFeedNativePrefetchArm(ad_req_position);
+                    clearFeedNativeSeatRequestInFlight(ad_req_position);
+                    if (isFeedNativeSeatLoaded(ad_req_position)) {
+                        rebindAdsScreenAfterNativeLoad(ad_req_position);
+                    }
+                    return;
+                }
+            }
         }
         if (!replaceExisting && isFeedNativeSeatLoaded(ad_req_position)) {
             showLog("loadAdLoader skip — seat already filled pos=" + ad_req_position);
+            clearFeedNativePrefetchArm(ad_req_position);
+            clearFeedNativeSeatRequestInFlight(ad_req_position);
+            rebindAdsScreenAfterNativeLoad(ad_req_position);
             return;
         }
         if (isFinishing() || isDestroyed()) {
+            clearFeedNativeSeatRequestInFlight(ad_req_position);
             return;
         }
-        markFeedNativeSeatRequestInFlight(ad_req_position);
-        flipAdLog("AdMob request start pos=" + ad_req_position
-                + " replace=" + replaceExisting + " unit=" + adCode);
-        AdLoader adLoader = new AdLoader.Builder(context, adCode)
+        final String coordType = "google";
+        if (replaceExisting) {
+            NativeAdCacheCoordinator.get()
+                    .allowSettleRetry(coordType, loadUnitId, ad_req_position);
+        }
+        final int maxInFlight = Math.max(1, FeedAdConfig.getMaxInFlight(HomePage.this));
+        NativeAdCacheCoordinator.StartDecision cacheDecision =
+                NativeAdCacheCoordinator.get().requestStart(
+                        coordType, loadUnitId, ad_req_position, maxInFlight);
+        if (cacheDecision != NativeAdCacheCoordinator.StartDecision.START) {
+            if (cacheDecision == NativeAdCacheCoordinator.StartDecision.CACHE_FULL) {
+                flipAdLog("loadAdLoader skip coordinator cache full pos=" + ad_req_position);
+                clearFeedNativePrefetchArm(ad_req_position);
+                clearFeedNativeSeatRequestInFlight(ad_req_position);
+                return;
+            }
+            if (cacheDecision == NativeAdCacheCoordinator.StartDecision.IN_FLIGHT) {
+                flipAdLog("loadAdLoader skip coordinator in-flight pos=" + ad_req_position);
+                clearFeedNativeSeatRequestInFlight(ad_req_position);
+                return;
+            }
+            if (cacheDecision == NativeAdCacheCoordinator.StartDecision.ALREADY_READY) {
+                if (isFeedNativeSeatLoaded(ad_req_position)) {
+                    flipAdLog("loadAdLoader skip coordinator ready pos=" + ad_req_position);
+                    clearFeedNativePrefetchArm(ad_req_position);
+                    clearFeedNativeSeatRequestInFlight(ad_req_position);
+                    rebindAdsScreenAfterNativeLoad(ad_req_position);
+                    return;
+                }
+                NativeAdCacheCoordinator.get()
+                        .resetSlotFailure(coordType, loadUnitId, ad_req_position);
+                NativeAdCacheCoordinator.get()
+                        .allowSettleRetry(coordType, loadUnitId, ad_req_position);
+            } else if (!replaceExisting) {
+                flipAdLog("loadAdLoader skip coordinator " + cacheDecision
+                        + " pos=" + ad_req_position);
+                if (prefetchWarm) {
+                    clearFeedNativePrefetchArm(ad_req_position);
+                }
+                clearFeedNativeSeatRequestInFlight(ad_req_position);
+                return;
+            } else {
+                NativeAdCacheCoordinator.get()
+                        .allowSettleRetry(coordType, loadUnitId, ad_req_position);
+                cacheDecision =
+                        NativeAdCacheCoordinator.get().requestStart(
+                                coordType, loadUnitId, ad_req_position, maxInFlight);
+                if (cacheDecision != NativeAdCacheCoordinator.StartDecision.START) {
+                    flipAdLog("loadAdLoader skip coordinator after refresh "
+                            + cacheDecision + " pos=" + ad_req_position);
+                    clearFeedNativeSeatRequestInFlight(ad_req_position);
+                    return;
+                }
+            }
+        }
+        showLog("loadAdLoader build pos=" + ad_req_position
+                + " replace=" + replaceExisting
+                + " prefetchWarm=" + prefetchWarm
+                + " seatIndex=" + prefetchSeatIndex
+                + " unit=" + loadUnitId);
+        AdLoader adLoader = new AdLoader.Builder(context, loadUnitId)
                 .withAdListener(new AdListener() {
                     @Override
                     public void onAdClicked() {
@@ -1329,6 +2911,19 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
                     public void onAdFailedToLoad(@NonNull LoadAdError error) {
                         super.onAdFailedToLoad(error);
                         clearFeedNativeSeatRequestInFlight(ad_req_position);
+                        clearFeedNativePrefetchArm(ad_req_position);
+                        maybePrefetchNativeAdsForFeedSlots();
+                        boolean noFill =
+                                error.getCode() == AdRequest.ERROR_CODE_NO_FILL;
+                        try {
+                            NativeAdCacheCoordinator.get().onFailed(
+                                    coordType,
+                                    loadUnitId,
+                                    ad_req_position,
+                                    noFill,
+                                    error.getMessage());
+                        } catch (Exception ignored) {
+                        }
                         try{
 
                             String errorDomain = error.getDomain();
@@ -1340,10 +2935,11 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
                             object.put("errorDomain",errorDomain);
                             object.put("errorCode",errorCode);
                             object.put("errorMessage",errorMessage);
-                            object.put("adCode",adCode);
-                            object.put("adPos",ad_req_position);
+                            object.put("adCode", loadUnitId);
+                            object.put("adPos", ad_req_position);
                             adError=object.toString();
                             flipAdLog("AdMob onAdFailed pos=" + ad_req_position
+                                    + " unit=…" + feedAdUnitHudTail(loadUnitId)
                                     + " code=" + errorCode + " msg=" + errorMessage);
                             showLog("loadAdLoader FAIL pos=" + ad_req_position
                                     + " keep previous/empty shell code=" + errorCode
@@ -1359,6 +2955,11 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
                     public void onAdImpression() {
                         super.onAdImpression();
                         adImpress=true;
+                        try {
+                            NativeAdCacheCoordinator.get().onPaidShown(
+                                    coordType, loadUnitId, ad_req_position);
+                        } catch (Exception ignored) {
+                        }
                     }
 
                     @Override
@@ -1380,9 +2981,26 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
                         flipAdLog("AdMob onNativeAdLoaded pos=" + ad_req_position);
                         showLog(TAG+  "onNativeAdLoaded: ");
                         try {
+                            String adapterName = null;
+                            if (nativeAd.getResponseInfo() != null
+                                    && nativeAd.getResponseInfo().getLoadedAdapterResponseInfo()
+                                            != null) {
+                                adapterName =
+                                        nativeAd.getResponseInfo()
+                                                .getLoadedAdapterResponseInfo()
+                                                .getAdapterClassName();
+                            }
+                            NativeAdCacheCoordinator.get().onLoaded(
+                                    coordType,
+                                    loadUnitId,
+                                    ad_req_position,
+                                    adapterName);
+                        } catch (Exception ignored) {
+                        }
+                        try {
                             if (list != null && list.size() > 0) {
                                 storeLoadedGoogleNative(
-                                        nativeAd, adCode, ad_req_position, replaceExisting);
+                                        nativeAd, loadUnitId, ad_req_position, replaceExisting);
                                 rebindAdsScreenAfterNativeLoad(ad_req_position);
                             } else {
                                 try {
@@ -1394,6 +3012,8 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
                             e.printStackTrace();
                         } finally {
                             clearFeedNativeSeatRequestInFlight(ad_req_position);
+                            clearFeedNativePrefetchArm(ad_req_position);
+                            maybePrefetchNativeAdsForFeedSlots();
                         }
 
                     }
@@ -1401,9 +3021,25 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
                 })
                 .build();
         try {
+            String loadHud = "AdMob load reqPos=" + ad_req_position
+                    + " unit=…" + feedAdUnitHudTail(loadUnitId);
+            if (prefetchWarm && prefetchSeatIndex >= 0) {
+                loadHud += " seatIndex=" + prefetchSeatIndex;
+            }
+            flipAdLog(loadHud);
+            synchronized (feedNativeAttemptedReqPos) {
+                feedNativeAttemptedReqPos.add(ad_req_position);
+            }
             adLoader.loadAd(new AdRequest.Builder().build());
         } catch (Exception e) {
             clearFeedNativeSeatRequestInFlight(ad_req_position);
+            clearFeedNativePrefetchArm(ad_req_position);
+            maybePrefetchNativeAdsForFeedSlots();
+            try {
+                NativeAdCacheCoordinator.get().onFailed(
+                        coordType, loadUnitId, ad_req_position, false, e.getMessage());
+            } catch (Exception ignored) {
+            }
             showLog("loadAdLoader exception: " + e.getMessage());
         }
     }
@@ -1434,11 +3070,13 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
             existing.setAdCode(adCode);
             existing.setClaimed(false);
             existing.setImpressed(false);
+            existing.setLoadedAtMs(System.currentTimeMillis());
         } else {
             FlipGoogleNativeAds flipGoogleNativeAds = new FlipGoogleNativeAds();
             flipGoogleNativeAds.setAd(nativeAd);
             flipGoogleNativeAds.setAdCode(adCode);
             flipGoogleNativeAds.setReqPos(ad_req_position);
+            flipGoogleNativeAds.setLoadedAtMs(System.currentTimeMillis());
             nativeGoogleAdList.add(flipGoogleNativeAds);
         }
         if (!nativeGoogleAdArray.contains(ad_req_position)) {
@@ -1527,10 +3165,32 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
                         return;
                     }
                     if (adapter != null) {
-                        final int keep = positionx;
-                        adapter.notifyDataSetChangedFlipSafe();
-                        if (mFlipView == null || !mFlipView.isFlipAnimating()) {
-                            syncFlipViewToFeedIndex(keep);
+                        View page = getCurrentFlipPageView();
+                        boolean painted =
+                                page != null
+                                        && adapter.repaintAdNativeOnVisiblePage(
+                                                page, positionx, reqPos);
+                        showLog(
+                                painted
+                                        ? "rebind in-place paint reqPos=" + reqPos
+                                        : "rebind skip notify off-screen reqPos=" + reqPos);
+                        if (painted && seat != null) {
+                            String unit =
+                                    !TextUtils.isEmpty(seat.getAd_code())
+                                            ? seat.getAd_code()
+                                            : FeedAdConfig.getUnitId(HomePage.this);
+                            String adType =
+                                    !TextUtils.isEmpty(seat.getAd_type())
+                                            ? seat.getAd_type()
+                                            : "google";
+                            try {
+                                NativeAdCacheCoordinator.get()
+                                        .onConsumed(adType, unit, reqPos);
+                            } catch (Exception ignored) {
+                            }
+                        }
+                        if (adapter != null) {
+                            adapter.resumeGoogleNativeOnVisibleAdSeat();
                         }
                     }
                 } catch (Exception e) {
@@ -1622,6 +3282,7 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
             if (TextUtils.isEmpty(code)) {
                 code = FeedAdConfig.getUnitId(this);
             }
+            code = FeedAdConfig.resolveLoadUnitId(this, code);
             String type = seat.getAd_type();
             if (TextUtils.isEmpty(type)) {
                 type = "google";
@@ -1653,7 +3314,7 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
     /** Ad shell from feed-level {@code ads_data} / {@code ad_positions} when the page had no ad row. */
     @Nullable
     private ModelClass.Datum adShellFromAdsData(@Nullable EncreptionRequest enc) {
-        if (enc == null || !enc.isShow_ads()) return null;
+        if (!feedAdsEnabledForEnvelope(enc)) return null;
         java.util.List<AdsPojo> positions = enc.getAd_positions();
         if (positions == null || positions.isEmpty()) return null;
         AdsPojo first = positions.get(0);
@@ -1664,7 +3325,7 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
             ModelClass.Datum shell = new ModelClass.Datum();
             shell.setPostType("ad");
             shell.setAd_type(first.getAd_type() != null ? first.getAd_type() : "google");
-            String code = first.getAd_code();
+            String code = FeedAdConfig.resolveLoadUnitId(this, first.getAd_code());
             shell.setAd_code(code);
             shell.setNext_req_ad_code(code);
             shell.setAds_from(code != null && code.startsWith("/") ? "admanager" : "admob");
@@ -1675,7 +3336,7 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
             if (first.getAd_req_position() != null) {
                 shell.setAd_req_position(first.getAd_req_position());
             } else {
-                shell.setAd_req_position(FeedAdConfig.firstFixedAdPosition());
+                shell.setAd_req_position(FeedAdConfig.firstSeatReqPosition());
             }
             shell.setPostId(901012L);
             shell.setSubPostId(1L);
@@ -1701,7 +3362,7 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
             shell.setAd_view_type("regular");
             shell.setAd_audio_mute(true);
             shell.setAd_check(true);
-            shell.setAd_req_position(FeedAdConfig.firstFixedAdPosition());
+            shell.setAd_req_position(FeedAdConfig.firstSeatReqPosition());
             shell.setPostId(901012L);
             shell.setSubPostId(1L);
             return shell;
@@ -1713,10 +3374,25 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
     @Nullable
     private ModelClass.Datum resolveFeedAdTemplate(@Nullable EncreptionRequest enc) {
         ModelClass.Datum t = ReadArticleStore.firstAdTemplate(list);
-        if (t != null) return t;
+        if (t != null) {
+            return sanitizeFeedAdShellUnit(t);
+        }
         t = adShellFromAdsData(enc);
         if (t != null) return t;
         return adShellFromFeedAdConfig();
+    }
+
+    /** Strip List_All / pool junk from seat {@code ad_code} before rebalance or load. */
+    @NonNull
+    private ModelClass.Datum sanitizeFeedAdShellUnit(@NonNull ModelClass.Datum shell) {
+        String resolved =
+                FeedAdConfig.resolveLoadUnitId(this, shell.getAd_code());
+        try {
+            shell.setAd_code(resolved);
+            shell.setNext_req_ad_code(resolved);
+        } catch (Exception ignored) {
+        }
+        return shell;
     }
 
     /**
@@ -1784,13 +3460,146 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
         }
     }
 
+    /** Admin splash kill switch — not List_All per-response {@code show_ads}. */
+    private boolean isFeedAdsAdminKillSwitchActive() {
+        try {
+            return !SharedPrefsData.getBool(
+                    getApplicationContext(),
+                    Constants.SHOW_FEED_ADS,
+                    Constants.PREF_NAME,
+                    true);
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    /**
+     * National main ({@code category_id == 0}) or Telugu Local tab ({@code -1}) on the
+     * home flipper — not Special / search / flash / video / hub modes.
+     */
+    private boolean isMainOrLocalFlipperFeedTab() {
+        if (isSpecialFeedActive()
+                || isSearchFeedActive()
+                || flashNewsModeActive
+                || isDailyUpdatesMode()
+                || isCalendarMode()) {
+            return false;
+        }
+        if (SharedPrefsData.getBool(
+                HomePage.this, Constants.isVideoPostsSelected, Constants.PREF_NAME)) {
+            return false;
+        }
+        if (category_id == -1) {
+            return true;
+        }
+        return category_id == 0 && !localFeedFromDailyUpdates;
+    }
+
+    /** True when in-feed seats + AdMob loads should run for the current feed paint. */
+    private boolean feedAdsEnabledForEnvelope(@Nullable EncreptionRequest enc) {
+        if (isFeedAdsAdminKillSwitchActive()) {
+            return false;
+        }
+        if (enc != null) {
+            if (enc.isShow_ads() || enc.isPublicEdgePlainPayload()) {
+                return true;
+            }
+        }
+        return isMainOrLocalFlipperFeedTab();
+    }
+
+    /**
+     * After any successful main/local page-0 feed paint (R2, List, push sticky, local R2):
+     * stamp {@code show_ads} when needed, rebalance fixed seats, reset pool on reload,
+     * prefetch + warm visible ad window.
+     */
+    private void ensureClientFeedAdsReady(
+            @Nullable EncreptionRequest enc, boolean pageReplace) {
+        if (isSpecialFeedActive() || isFinishing() || isDestroyed()) {
+            return;
+        }
+        if (!feedAdsEnabledForEnvelope(enc)) {
+            return;
+        }
+        try {
+            if (stampAdsOnListAfterR2Miss) {
+                stampAdsOnListAfterR2Miss = false;
+                if (enc != null && !enc.isPublicEdgePlainPayload()) {
+                    PublicEdgeFeedHelper.stampEdgeFeedAdEnvelope(
+                            getApplicationContext(), enc);
+                }
+            }
+            if (enc != null && !enc.isShow_ads()) {
+                enc.setShow_ads(true);
+                FeedAdConfig.warmFromPrefs(getApplicationContext());
+            } else if (enc != null && enc.isPublicEdgePlainPayload()) {
+                PublicEdgeFeedHelper.stampEdgeFeedAdEnvelope(
+                        getApplicationContext(), enc);
+            }
+        } catch (Exception ignored) {
+        }
+        if (pageReplace) {
+            resetFeedNativeAdPoolForFeedReload();
+        }
+        boolean seatsInserted = false;
+        try {
+            ModelClass.Datum template = resolveFeedAdTemplate(enc);
+            if (template != null && list != null && !list.isEmpty()) {
+                seatsInserted =
+                        ReadArticleStore.rebalanceFeedSlots(
+                                getApplicationContext(), list, template);
+                if (seatsInserted) {
+                    showLog("feed: ensureClientFeedAdsReady rebalanced listSize=" + list.size());
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        final boolean warmAll =
+                pageReplace
+                        || isPushStickyFeedOpen()
+                        || shouldRunAdScrollPrefetch();
+        if (!warmAll) {
+            return;
+        }
+        Runnable warm =
+                () -> {
+                    if (isFinishing() || isDestroyed()) {
+                        return;
+                    }
+                    try {
+                        FlipAdWorkGate.clearInteractionGraceForForeground();
+                        FlipAdWorkGate.setFlipAnimating(false);
+                    } catch (Exception ignored) {
+                    }
+                    try {
+                        preloadNativeAdsForFeedSlots(
+                                pageReplace || isPushStickyFeedOpen());
+                    } catch (Exception ignored) {
+                    }
+                    try {
+                        resumeVisibleFeedAdSeatAfterWarm();
+                    } catch (Exception ignored) {
+                    }
+                };
+        try {
+            if (mFlipView != null) {
+                mFlipView.post(warm);
+            } else {
+                new Handler(Looper.getMainLooper()).post(warm);
+            }
+        } catch (Exception e) {
+            warm.run();
+        }
+    }
+
     private void rebalanceFeedAdsIfNeeded(@Nullable EncreptionRequest enc) {
         if (isSpecialFeedActive()) {
             stripSpecialFeedAdsIfNeeded();
             return;
         }
-        if (enc == null || !enc.isShow_ads() || list == null || list.isEmpty()) return;
-        if (!isDeviceOnline()) return;
+        if (!feedAdsEnabledForEnvelope(enc) || list == null || list.isEmpty()) {
+            return;
+        }
         try {
             ModelClass.Datum template = resolveFeedAdTemplate(enc);
             if (template == null) return;
@@ -1803,22 +3612,153 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
         }
     }
 
+    /**
+     * When {@link #AD_PREFETCH_ON_SCROLL_ONLY} is true, skip prefetch on page-0 only if no ad seat
+     * sits within {@link FeedAdConfig#getPrefetchLookahead} article cards (still warm 2-ahead).
+     */
     private boolean shouldRunAdScrollPrefetch() {
         if (!AD_PREFETCH_ON_SCROLL_ONLY) {
             return true;
         }
-        return positionx > 0 || feedCurrentPage > 0;
+        if (positionx > 0 || feedCurrentPage > 0) {
+            return true;
+        }
+        return hasUnloadedFeedAdSeatWithinPrefetchLookahead();
     }
 
-    /** One native preload for the nearest upcoming ad seat (in-flight cap = 1). */
+    private boolean hasUnloadedFeedAdSeatWithinPrefetchLookahead() {
+        if (list == null || list.isEmpty() || !isDeviceOnline()) {
+            return false;
+        }
+        try {
+            int from = Math.max(0, positionx);
+            int end =
+                    Math.min(
+                            list.size(),
+                            from + FeedAdConfig.getPrefetchLookahead(this) + 1);
+            for (int i = from; i < end; i++) {
+                ModelClass.Datum d = list.get(i);
+                if (d == null
+                        || d.getPostType() == null
+                        || !d.getPostType().equalsIgnoreCase("ad")) {
+                    continue;
+                }
+                ensureAdSeatReqPositionOnDatum(i, d);
+                int pos = resolveFeedAdSeatReqPosition(i, d);
+                if (!isFeedNativeSeatLoaded(pos)
+                        && !isFeedNativeSeatRequestInFlight(pos)) {
+                    return true;
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return false;
+    }
+
+    /**
+     * Prefetch seats within lookahead and repaint/resume the visible ad row after
+     * resume, tab return, or feed re-show (FlipView was hidden).
+     */
+    private void scheduleFeedAdWarmAfterVisible() {
+        if (isSpecialFeedActive() || isFinishing() || isDestroyed()) {
+            return;
+        }
+        if (!feedAdsEnabledForEnvelope(encreptionRequest__)) {
+            return;
+        }
+        Runnable warm =
+                () -> {
+                    if (isFinishing() || isDestroyed()) {
+                        return;
+                    }
+                    try {
+                        FlipAdWorkGate.clearInteractionGraceForForeground();
+                    } catch (Exception ignored) {
+                    }
+                    try {
+                        maybePrefetchNativeAdsForFeedSlots();
+                    } catch (Exception ignored) {
+                    }
+                    try {
+                        resumeVisibleFeedAdSeatAfterWarm();
+                    } catch (Exception ignored) {
+                    }
+                };
+        try {
+            if (mFlipView != null) {
+                mFlipView.post(warm);
+            } else {
+                new Handler(Looper.getMainLooper()).post(warm);
+            }
+        } catch (Exception e) {
+            warm.run();
+        }
+    }
+
+    private void resumeVisibleFeedAdSeatAfterWarm() {
+        if (adapter == null || list == null || positionx < 0 || positionx >= list.size()) {
+            return;
+        }
+        if (!isCurrentPageAdSeat()) {
+            return;
+        }
+        try {
+            ModelClass.Datum seat = list.get(positionx);
+            ensureAdSeatReqPositionOnDatum(positionx, seat);
+            final int seatReq = resolveFeedAdSeatReqPosition(positionx, seat);
+            final String seatType =
+                    seat != null && !TextUtils.isEmpty(seat.getAd_type())
+                            ? seat.getAd_type()
+                            : "google";
+            if (isFeedAdSeatPoolReady(seatType, seatReq)) {
+                rebindAdsScreenAfterNativeLoad(seatReq);
+            } else {
+                adapter.resumeGoogleNativeOnVisibleAdSeat();
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    /** Gate for scroll/settle prefetch (page-0 opening card optional skip). */
+    private void maybePrefetchNativeAdsForFeedSlots() {
+        if (isSpecialFeedActive()) {
+            return;
+        }
+        if (!feedAdsEnabledForEnvelope(encreptionRequest__)) {
+            return;
+        }
+        if (!shouldRunAdScrollPrefetch()) {
+            return;
+        }
+        preloadNativeAdsForFeedSlots();
+    }
+
+    /**
+     * Preload at most one native within {@link FeedAdConfig#getPrefetchLookahead}
+     * cards after {@code positionx} when the first unloaded ad seat is found.
+     *
+     * <p>Uses {@code prefetchLookahead} on {@link #loadAds} so 2-ahead warm is never
+     * blocked by flip settle grace ({@link FlipAdWorkGate}).
+     */
     private void preloadNativeAdsForFeedSlots() {
+        preloadNativeAdsForFeedSlots(false);
+    }
+
+    /**
+     * @param includeCurrentSeat when true (push-open page-0), warm the visible
+     *     index too — not only {@code positionx + 1}.
+     */
+    private void preloadNativeAdsForFeedSlots(boolean includeCurrentSeat) {
         if (isSpecialFeedActive()) {
             return;
         }
         if (list == null || list.isEmpty() || !isDeviceOnline()) return;
-        if (shouldDeferAdWork()) return;
         try {
-            int from = Math.max(0, positionx);
+            // Settle-on-land owns the visible seat — warm only ahead within lookahead.
+            int from =
+                    includeCurrentSeat
+                            ? Math.max(0, positionx)
+                            : Math.max(0, positionx + 1);
             int end = Math.min(
                     list.size(),
                     from + FeedAdConfig.getPrefetchLookahead(this) + 1);
@@ -1828,13 +3768,12 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
                         || !d.getPostType().equalsIgnoreCase("ad")) {
                     continue;
                 }
-                String code = d.getAd_code();
-                if (TextUtils.isEmpty(code)) {
-                    code = d.getNext_req_ad_code();
-                }
-                if (TextUtils.isEmpty(code)) {
-                    code = FeedAdConfig.getUnitId(this);
-                }
+                String code =
+                        FeedAdConfig.resolveLoadUnitId(
+                                this,
+                                !TextUtils.isEmpty(d.getAd_code())
+                                        ? d.getAd_code()
+                                        : d.getNext_req_ad_code());
                 ensureAdSeatReqPositionOnDatum(i, d);
                 int pos = resolveFeedAdSeatReqPosition(i, d);
                 if (isFeedNativeSeatLoaded(pos)
@@ -1846,11 +3785,55 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
                 if (TextUtils.isEmpty(type)) {
                     type = "google";
                 }
+                final String coordType =
+                        type.equalsIgnoreCase("google") ? "google" : type.toLowerCase();
+                synchronized (feedNativePrefetchArmedReqPos) {
+                    if (feedNativePrefetchArmedReqPos.contains(pos)) {
+                        showLog("preloadNativeAdsForFeedSlots skip armed reqPos=" + pos);
+                        return;
+                    }
+                }
+                try {
+                    if (NativeAdCacheCoordinator.get().isInFlight(coordType, code, pos)) {
+                        showLog("preloadNativeAdsForFeedSlots skip coordinator reqPos=" + pos);
+                        return;
+                    }
+                } catch (Exception ignored) {
+                }
+                synchronized (feedNativePrefetchArmedReqPos) {
+                    feedNativePrefetchArmedReqPos.add(pos);
+                }
                 showLog("preloadNativeAdsForFeedSlots seatIndex=" + i + " reqPos=" + pos);
-                loadAds(code, pos, type);
+                loadAds(code, pos, type, false, true, i);
                 return;
             }
         } catch (Exception ignored) {
+        }
+    }
+
+    /** Push-open HUD after {@link #ensureClientFeedAdsReady} ran in {@link #convertListOfArticles}. */
+    private void ensureFeedAdsAfterPushOpen(@Nullable EncreptionRequest enc) {
+        if (isSpecialFeedActive() || !isPushStickyFeedOpen() || isFinishing() || isDestroyed()) {
+            return;
+        }
+        if (EdgeDebugHud.isEnabled()) {
+                        int adSeats = 0;
+                        if (list != null) {
+                            for (ModelClass.Datum d : list) {
+                                if (d != null
+                                        && d.getPostType() != null
+                                        && "ad".equalsIgnoreCase(d.getPostType())) {
+                                    adSeats++;
+                                }
+                            }
+                        }
+                        EdgeDebugHud.logAdEvent(
+                                "push-open ad warm list="
+                                        + (list != null ? list.size() : 0)
+                                        + " seats="
+                                        + adSeats
+                                        + " pos="
+                                        + positionx);
         }
     }
 
@@ -1895,8 +3878,29 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
     }
 
     private void loadFBAds(String adCode, Integer ad_req_position) {
-        flipAdLog("Facebook request start pos=" + ad_req_position + " unit=" + adCode);
-        showLog("loadAds3");
+        if (ad_req_position == null || TextUtils.isEmpty(adCode)) {
+            clearFeedNativeSeatRequestInFlight(ad_req_position);
+            return;
+        }
+        if (nativeFBAdArray != null && nativeFBAdArray.contains(ad_req_position)) {
+            flipAdLog("loadFBAds skip filled pos=" + ad_req_position);
+            clearFeedNativeSeatRequestInFlight(ad_req_position);
+            rebindAdsScreenAfterNativeLoad(ad_req_position);
+            return;
+        }
+        final String coordType = "fb";
+        final int maxInFlight = Math.max(1, FeedAdConfig.getMaxInFlight(HomePage.this));
+        NativeAdCacheCoordinator.StartDecision cacheDecision =
+                NativeAdCacheCoordinator.get().requestStart(
+                        coordType, adCode, ad_req_position, maxInFlight);
+        if (cacheDecision != NativeAdCacheCoordinator.StartDecision.START) {
+            flipAdLog("loadFBAds skip coordinator " + cacheDecision
+                    + " pos=" + ad_req_position);
+            clearFeedNativeSeatRequestInFlight(ad_req_position);
+            return;
+        }
+        markFeedNativeSeatRequestInFlight(ad_req_position);
+        showLog("loadFBAds build pos=" + ad_req_position + " unit=" + adCode);
       //  AdSettings.addTestDevice("b14f44bb-6e6c-4e38-910a-17b1b14ccc78");
         //AdSettings.addTestDevice(" 7f8b87ee-f0f2-4e3f-8a78-e3e60e226f41");
         //AdSettings.addTestDevice("811a589f-fb7f-496b-be57-863f812ab0db");
@@ -1916,6 +3920,16 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
 
             @Override
             public void onError(Ad ad, AdError adError) {
+                clearFeedNativeSeatRequestInFlight(ad_req_position);
+                try {
+                    NativeAdCacheCoordinator.get().onFailed(
+                            coordType,
+                            adCode,
+                            ad_req_position,
+                            false,
+                            adError != null ? adError.getErrorMessage() : null);
+                } catch (Exception ignored) {
+                }
                 flipAdLog("Facebook onAdFailed pos=" + ad_req_position + " msg="
                         + adError.getErrorMessage());
                 showLog(TAG+  "Native ad failed to load: " + adError.getErrorMessage());
@@ -1943,6 +3957,12 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
                     nativeFBAdArray.add(ad_req_position);
                 }
                 nativeFBAdList.add(flipGoogleNativeAds);
+                try {
+                    NativeAdCacheCoordinator.get().onLoaded(
+                            coordType, adCode, ad_req_position, "facebook-audience");
+                } catch (Exception ignored) {
+                }
+                clearFeedNativeSeatRequestInFlight(ad_req_position);
                 rebindAdsScreenAfterNativeLoad(ad_req_position);
 
             }
@@ -1955,8 +3975,14 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
             public void onLoggingImpression(Ad ad) {
                 // Native ad impression
                 adImpress=true;
+                try {
+                    NativeAdCacheCoordinator.get().onPaidShown(
+                            coordType, adCode, ad_req_position);
+                } catch (Exception ignored) {
+                }
             }
         };
+        flipAdLog("Facebook load reqPos=" + ad_req_position);
         nativeAd.loadAd(
                 nativeAd.buildLoadAdConfig()
                         .withMediaCacheFlag(NativeAdBase.MediaCacheFlag.ALL)
@@ -1978,15 +4004,12 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
                 adapter.downloadPDFWithProgressBar(list.get(positionx).getDownloadUrl(), "anyNews_"+uniqID+"_"+ list.get(positionx).getPostId() + ".pdf", positionx,page);
             }else{
                 showLog("getMediaType::"+list.get(positionx).getMediaType());
-                if(list.get(positionx).getMediaType().equals("4") || list.get(positionx).getMediaType().equals("6") ){
-                    //Youtube full and half video download
-                    showLog("DATA::"+list.get(positionx).getMediaType());
-                    adapter.downloadPDFWithProgressBar(list.get(positionx).getDownloadUrl(), "anyNews_"+uniqID+"_"+ + list.get(positionx).getPostId() + "."+getMimeType(list.get(positionx).getDownloadUrl()), positionx,page);
-                }else{
-                    //normal full and half video download
-                    adapter.downloadPDFWithProgressBar(list.get(positionx).getVideoUrl(), "anyNews_"+uniqID+"_"+ + list.get(positionx).getPostId() + "."+getMimeType(list.get(positionx).getVideoUrl()), positionx,page);
+                String mediaType = list.get(positionx).getMediaType();
+                if ("4".equals(mediaType) || "6".equals(mediaType)) {
+                    Toast.makeText(this, "YouTube videos cannot be downloaded", Toast.LENGTH_LONG).show();
+                    return;
                 }
-
+                adapter.downloadHalfArticleVideo(positionx);
             }
         }catch (Exception e){
             e.printStackTrace();
@@ -2089,19 +4112,57 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
         return null;
     }
 
-    /** Engagement / Continue-reading hub — search feed mode not ported; soft News. */
     public boolean isSearchFeedActive() {
-        return false;
+        return searchSession.isActive();
+    }
+
+    @Nullable
+    public String getActiveSearchQuery() {
+        return searchSession.getActiveQuery();
+    }
+
+    public void exitSearchFeedMode() {
+        searchSession.exitSearchMode();
     }
 
     /** Special (స్పెషల్) tab — articles only, no feed ad seats. */
     public boolean isSpecialFeedActive() {
-        try {
-            return SharedPrefsData.getBool(
-                    HomePage.this, Constants.isUnreadPostsSelected, Constants.PREF_NAME);
-        } catch (Exception ignored) {
+        return isSpecialFeedMode();
+    }
+
+    /** Atomically set Special + Video prefs and in-memory feed mode (no apply() race). */
+    private void setFeedModeFlags(boolean special, boolean video) {
+        if (video) {
+            special = false;
+        }
+        feedModeFlagsApplied = true;
+        explicitSpecialOpen = false;
+        specialFeedModeActive = special;
+        SharedPrefsData.putBoolImmediate(
+                HomePage.this, Constants.isUnreadPostsSelected, special, Constants.PREF_NAME);
+        SharedPrefsData.putBoolImmediate(
+                HomePage.this, Constants.isVideoPostsSelected, video, Constants.PREF_NAME);
+    }
+
+    private boolean isSpecialFeedMode() {
+        if (category_id == -1 || isFromLocalArticles || localFeedFromDailyUpdates) {
             return false;
         }
+        if (SharedPrefsData.getBool(
+                HomePage.this, Constants.isVideoPostsSelected, Constants.PREF_NAME)) {
+            return false;
+        }
+        if (explicitSpecialOpen) {
+            return true;
+        }
+        if (specialFeedModeActive) {
+            return true;
+        }
+        if (feedModeFlagsApplied) {
+            return false;
+        }
+        return SharedPrefsData.getBool(
+                HomePage.this, Constants.isUnreadPostsSelected, Constants.PREF_NAME);
     }
 
     private void stripSpecialFeedAdsIfNeeded() {
@@ -2192,15 +4253,12 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
                 new Handler().postDelayed(new Runnable() {
                     @Override
                     public void run() {
-
-                        last_post_id = 0;
-                        skip = 0;
-                        actual_skip = 0;
+                        beginLocalDistrictFeedOpen(false);
                         category_id = -1;
-                        requestSize=0;
-                        isFromLocalArticles=true;
-                        positionx=0;
-                        list=new ArrayList<>();
+                        requestSize = 0;
+                        isFromLocalArticles = true;
+                        positionx = 0;
+                        list = new ArrayList<>();
                         inlist(-1);
                     }
                 },timer);
@@ -2253,6 +4311,12 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
         if(requestCode==289){
             return;
         }
+        if (requestCode == REQ_POST_NOTIFICATIONS) {
+            boolean granted = grantResults.length > 0
+                    && grantResults[0] == PackageManager.PERMISSION_GRANTED;
+            handlePostNotificationsPermissionResult(granted);
+            return;
+        }
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
         if(requestCode==234){
             if(grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED){
@@ -2290,6 +4354,9 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
         Logone.i("onoverflip", "overFlipDistance = " + overFlipDistance);
         showLog("onOverFlip::overFlipDistance:"+ overFlipDistance);
         showLog("onOverFlip::flipDistancePerPage:"+ flipDistancePerPage);
+        if (list == null) {
+            return;
+        }
         showLog("onOverFlip::getPageCount:"+ v.getPageCount());
         showLog("onOverFlip::size:"+ list.size());
         showLog("onOverFlip::positionx:"+ positionx);
@@ -2297,6 +4364,7 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
 
         if(v.getPageCount()==list.size() && (list.size()-1)==positionx && loadingOnOverFlip && overFlipDistance>0){
             if (!isApiRequested && feedHasMorePages()) {
+                no_article_message = "Please wait while loading ...";
                 ShowNews_Data_Values(category_id, 3);
                 Toasty.info(getApplicationContext(), no_article_message, Toast.LENGTH_SHORT, true).show();
             } else if (isDataParsed && "No articles to read further".equals(no_article_message)) {
@@ -2319,7 +4387,20 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
 
     @Override
     public void flipfinsh() {
-        // Ad seat: forward flip advances feed — no overlay hijack on over-flip end.
+        // Pull-to-reload at page 0 — refresh the active feed only (main/local/special/flash/category).
+        if (isFinishing() || isDestroyed()) {
+            return;
+        }
+        if (closeCommentsOverlay()) {
+            return;
+        }
+        if (isDailyUpdatesMode() || isCalendarMode() || isSearchFeedActive()) {
+            return;
+        }
+        if (positionx != 0) {
+            return;
+        }
+        reloadCurrentFeedFromPullToRefresh();
     }
 
     @Override
@@ -2334,10 +4415,193 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
         try {
             setIntent(intent);
             handleFooterTabExtra(intent);
+            if (MyFirebaseMessagingService.isPushNotificationTapIntent(intent)) {
+                pushNotificationTapAckEligible = true;
+                PushOpenAckHelper.clearSessionAckDedup();
+            } else {
+                pushNotificationTapAckEligible = false;
+            }
             handleWarmPushOpen(intent);
+            if (!searchSession.hasSearchExtra(intent)) {
+                handleWarmCategoryOpen(intent);
+            }
+            searchSession.applyFromIntent(intent);
         } catch (Exception e) {
             Logone.w("HomePage", "onNewIntent failed", e);
         }
+    }
+
+    /**
+     * Profile / search category chip while Home is warm ({@code singleTop} +
+     * {@code CLEAR_TOP}). Without this, {@link #onCreate} does not run and the feed
+     * stays on Main.
+     */
+    private void handleWarmCategoryOpen(@Nullable Intent intent) {
+        if (intent == null || isHomeWarmPushTap(intent)) {
+            return;
+        }
+        String sessionId = intent.getStringExtra("EXTRA_SESSION_ID");
+        if (sessionId == null
+                || sessionId.trim().isEmpty()
+                || "null".equalsIgnoreCase(sessionId.trim())) {
+            return;
+        }
+        int cat;
+        try {
+            cat = Integer.parseInt(sessionId.trim());
+        } catch (NumberFormatException e) {
+            showLog("handleWarmCategoryOpen invalid session: " + sessionId);
+            return;
+        }
+        if (cat <= 0) {
+            return;
+        }
+        try {
+            String catName = intent.getStringExtra(EXTRA_CATEGORY_NAME);
+            if (catName != null && !catName.trim().isEmpty()) {
+                SharedPrefsData.putString(
+                        HomePage.this, Constants.CategoryName, catName.trim(), Constants.PREF_NAME);
+            }
+            SharedPrefsData.putInt(
+                    HomePage.this, Constants.CategoryID, cat, Constants.PREF_NAME);
+        } catch (Exception ignored) {
+        }
+        intent.removeExtra("EXTRA_SESSION_ID");
+        intent.removeExtra(EXTRA_CATEGORY_NAME);
+        if (cat == category_id
+                && adapter != null
+                && flipperAdapterCategoryId == cat
+                && list != null
+                && !list.isEmpty()) {
+            return;
+        }
+        performProfileCategoryFeedOpen(cat);
+    }
+
+    /** Profile/search category: reset flip state and load the category feed. */
+    private void performProfileCategoryFeedOpen(int cat) {
+        if (isFinishing() || isDestroyed()) {
+            return;
+        }
+        category_id = cat;
+        isFromLocalArticles = false;
+        flashNewsModeActive = false;
+        localFeedFromDailyUpdates = false;
+        showLog("isUnreadPostsSelected set to false #profile_category");
+        setFeedModeFlags(false, false);
+        try {
+            hideHomeDailyUpdatesMode();
+            hideHomeCalendarMode();
+            hideLocalFeedChromeThin();
+            selectFooterTabWithoutMotion(R.id.navigation_home);
+        } catch (Exception ignored) {
+        }
+        showHomeFeedLoadingReveal();
+        if (layout_with_data != null) {
+            layout_with_data.setVisibility(View.GONE);
+        }
+        resetFeedCursorsPreservingCategory(cat);
+        adapter = null;
+        flipperAdapterCategoryId = Integer.MIN_VALUE;
+        final Runnable load = () -> {
+            if (isFinishing() || isDestroyed()) {
+                return;
+            }
+            try {
+                inlist(cat);
+            } catch (Exception e) {
+                Logone.w("HomePage", "performProfileCategoryFeedOpen", e);
+            }
+        };
+        try {
+            if (bottomNavigationView != null) {
+                bottomNavigationView.post(load);
+            } else {
+                load.run();
+            }
+        } catch (Exception e) {
+            load.run();
+        }
+    }
+
+    private int flipperAdapterCategoryId = Integer.MIN_VALUE;
+
+    private void resetFeedCursorsPreservingCategory(int cat) {
+        try {
+            destroyLoadedNativeAds();
+            if (nativeGoogleAdArray != null) {
+                nativeGoogleAdArray.clear();
+            }
+            if (nativeFBAdArray != null) {
+                nativeFBAdArray.clear();
+            }
+            synchronized (feedNativeAdSeatsInFlight) {
+                feedNativeAdSeatsInFlight.clear();
+            }
+            synchronized (feedNativeAttemptedReqPos) {
+                feedNativeAttemptedReqPos.clear();
+            }
+            feedSeenPostIds.clear();
+            listAllArticlesGen++;
+            if (list != null) {
+                list.clear();
+            } else {
+                list = new ArrayList<>();
+            }
+            R2MainFeedHelper.cancelInflightFetches();
+            R2PushOpenHelper.cancelInflightFetches();
+            R2PostHelper.cancelInflightFetches();
+            clearMainPublicEdgePage0Satisfied();
+            cancelListAllArticlesCall();
+            SHARE_ID = 0;
+            SHARE_REDIRECT_ID = "0";
+            DATAFROM2G = "0";
+            last_post_id = 0;
+            skip = 0;
+            actual_skip = 0;
+            positionx = 0;
+            ppi = 0;
+            requestSize = 0;
+            feedCurrentPage = 0;
+            isApiRequested = false;
+            isDataParsed = true;
+            no_article_message = "Please wait while loading ...";
+            isFromLocalArticles = false;
+            category_id = cat;
+            nativeGoogleAdList = new ArrayList<>();
+            nativeFBAdList = new ArrayList<>();
+            try {
+                if (mFlipView != null) {
+                    mFlipView.resetSeatForNewFeed();
+                }
+            } catch (Exception ignored) {
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    @NonNull
+    private String resolveCategoryFeedTitle() {
+        try {
+            String fromIntent = getIntent() != null
+                    ? getIntent().getStringExtra(EXTRA_CATEGORY_NAME) : null;
+            if (fromIntent != null && !fromIntent.trim().isEmpty()) {
+                return fromIntent.trim();
+            }
+            String saved = SharedPrefsData.getString(
+                    HomePage.this, Constants.CategoryName, Constants.PREF_NAME);
+            if (saved != null && !saved.trim().isEmpty() && !"null".equalsIgnoreCase(saved)) {
+                return saved.trim();
+            }
+        } catch (Exception ignored) {
+        }
+        try {
+            if (languageModelResponse != null && languageModelResponse.getData() != null) {
+                return languageModelResponse.getData().getMyFeed().toString();
+            }
+        } catch (Exception ignored) {
+        }
+        return "";
     }
 
     /**
@@ -2372,6 +4636,9 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
         } catch (Exception ignored) {
         }
         pushUpdatedID = pushId;
+        pushNotificationTapAckEligible = true;
+        PushOpenAckHelper.clearSessionAckDedup();
+        absorbPushFeedRouting(intent);
         try {
             String rewards = intent.getStringExtra("TITLE_REWARDS");
             if (rewards != null && !rewards.isEmpty() && !"null".equalsIgnoreCase(rewards)) {
@@ -2437,6 +4704,7 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
         }
         SHARE_REDIRECT_ID = shareRaw.trim();
         SHARE_ID = shareId;
+        pushNotificationTapAckEligible = false;
         // Avoid fighting push pin with the same id as TITLE.
         pushUpdatedID = "0";
         TITLE_VALUE = 0;
@@ -2456,6 +4724,46 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
         try {
             if (isFinishing() || isDestroyed()) {
                 return;
+            }
+            resetFeedNativeAdPoolForFeedReload();
+            if (shouldOpenLocalFeedForPush()) {
+                reloadFeedForLocalPushOpen();
+                return;
+            }
+            explicitSpecialOpen = false;
+            specialFeedModeActive = false;
+            setFeedModeFlags(false, false);
+            flashNewsModeActive = false;
+            localFeedFromDailyUpdates = false;
+            try {
+                hideHomeDailyUpdatesMode();
+                hideHomeCalendarMode();
+                hideLocalFeedChromeThin();
+                LanguageFeedInvalidator.clearDailyUpdatesHubRestore(this);
+            } catch (Exception ignored) {
+            }
+            listAllArticlesGen++;
+            R2MainFeedHelper.cancelInflightFetches();
+            R2PushOpenHelper.cancelInflightFetches();
+            R2PostHelper.cancelInflightFetches();
+            cancelListAllArticlesCall();
+            clearMainPublicEdgePage0Satisfied();
+            try {
+                selectFooterTabWithoutMotion(R.id.navigation_home);
+                syncFooterTabToFeedMode();
+            } catch (Exception ignored) {
+            }
+            try {
+                if (mFlipView != null) {
+                    mFlipView.setVisibility(View.VISIBLE);
+                }
+                if (comment_page != null) {
+                    comment_page.setVisibility(View.GONE);
+                }
+                if (post_news_scrren != null) {
+                    post_news_scrren.setVisibility(View.GONE);
+                }
+            } catch (Exception ignored) {
             }
             last_post_id = 0;
             skip = 0;
@@ -2483,6 +4791,7 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
             showLog("HomePage warm open reload push=" + pushUpdatedID
                     + " share=" + SHARE_ID);
             feedSeenPostIds.clear();
+            showFeedPage0PendingUi();
             inlist(0);
         } catch (Exception e) {
             Logone.w("HomePage", "reloadFeedForWarmPushOpen failed", e);
@@ -2491,23 +4800,176 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
 
     /** Tray tap — not a generic launcher relaunch; TITLE alone is too broad. */
     private static boolean isHomeWarmPushTap(@Nullable Intent intent) {
-        if (intent == null) {
-            return false;
+        return MyFirebaseMessagingService.isPushNotificationTapIntent(intent);
+    }
+
+    private void absorbPushFeedRouting(@Nullable Intent intent) {
+        if (!MyFirebaseMessagingService.isPushNotificationTapIntent(intent)) {
+            clearPushFeedRouting();
+            return;
         }
-        if (isFcmPushIntentUri(intent.getData())
-                || intent.getBooleanExtra("notification", false)
-                || MyFirebaseMessagingService.isOpenPushAction(intent.getAction())) {
-            return true;
-        }
-        String titile = intent.getStringExtra("TITILE");
-        if (titile == null || titile.isEmpty() || "null".equalsIgnoreCase(titile)) {
-            return false;
-        }
+        MyFirebaseMessagingService.PushOpenFeedTarget target =
+                MyFirebaseMessagingService.resolvePushFeedTarget(intent);
+        pushOpenLocalFeed = target.local;
+        pushOpenStateId = target.stateId;
+        pushOpenDistId = target.distId;
+    }
+
+    private void clearPushFeedRouting() {
+        pushOpenLocalFeed = false;
+        pushOpenStateId = 0;
+        pushOpenDistId = 0;
+    }
+
+    private boolean shouldOpenLocalFeedForPush() {
+        return pushOpenLocalFeed
+                && pushOpenStateId > 0
+                && pushOpenDistId > 0
+                && resolvePushPostIdForFeed() > 0L;
+    }
+
+    private void applyLocalTabChromeForPush() {
         try {
-            return Long.parseLong(titile.trim()) > 0L;
-        } catch (NumberFormatException e) {
+            un_selected_local.setVisibility(View.GONE);
+            selected_local.setVisibility(View.VISIBLE);
+            un_selected_my_feed.setVisibility(View.VISIBLE);
+            selected_my_feed.setVisibility(View.GONE);
+            showLocalFeedChromeThin();
+        } catch (Exception ignored) {
+        }
+    }
+
+    /** Local desk + sticky pin after {@link #beginLocalDistrictFeedOpen}. */
+    private void prepareLocalPushFeedOpen(boolean warmReload) {
+        applyLocalTabChromeForPush();
+        if (warmReload) {
+            beginLocalDistrictFeedOpen(false);
+        }
+        category_id = -1;
+        isFromLocalArticles = true;
+        try {
+            if (pushUpdatedID != null
+                    && !pushUpdatedID.isEmpty()
+                    && !"0".equals(pushUpdatedID)
+                    && !"null".equalsIgnoreCase(pushUpdatedID)) {
+                TITLE_VALUE = Integer.parseInt(pushUpdatedID.trim());
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    private void reloadFeedForLocalPushOpen() {
+        try {
+            if (isFinishing() || isDestroyed()) {
+                return;
+            }
+            resetFeedNativeAdPoolForFeedReload();
+            explicitSpecialOpen = false;
+            specialFeedModeActive = false;
+            setFeedModeFlags(false, false);
+            flashNewsModeActive = false;
+            localFeedFromDailyUpdates = false;
+            try {
+                hideHomeDailyUpdatesMode();
+                hideHomeCalendarMode();
+                LanguageFeedInvalidator.clearDailyUpdatesHubRestore(this);
+            } catch (Exception ignored) {
+            }
+            listAllArticlesGen++;
+            R2MainFeedHelper.cancelInflightFetches();
+            R2PushOpenHelper.cancelInflightFetches();
+            R2PostHelper.cancelInflightFetches();
+            cancelListAllArticlesCall();
+            clearMainPublicEdgePage0Satisfied();
+            try {
+                selectFooterTabWithoutMotion(R.id.navigation_home);
+                syncFooterTabToFeedMode();
+            } catch (Exception ignored) {
+            }
+            try {
+                if (mFlipView != null) {
+                    mFlipView.setVisibility(View.VISIBLE);
+                }
+                if (comment_page != null) {
+                    comment_page.setVisibility(View.GONE);
+                }
+                if (post_news_scrren != null) {
+                    post_news_scrren.setVisibility(View.GONE);
+                }
+            } catch (Exception ignored) {
+            }
+            last_post_id = 0;
+            skip = 0;
+            actual_skip = 0;
+            positionx = 0;
+            ppi = 0;
+            SHARE_REDIRECT_ID = "";
+            SHARE_ID = 0;
+            prepareLocalPushFeedOpen(true);
+            try {
+                if (mFlipView != null) {
+                    mFlipView.resetSeatForNewFeed();
+                }
+            } catch (Exception ignored) {
+            }
+            showLog(
+                    "HomePage warm local push reload push="
+                            + pushUpdatedID
+                            + " geo="
+                            + pushOpenStateId
+                            + "_"
+                            + pushOpenDistId);
+            feedSeenPostIds.clear();
+            showFeedPage0PendingUi();
+            inlist(-1);
+        } catch (Exception e) {
+            Logone.w("HomePage", "reloadFeedForLocalPushOpen failed", e);
+        }
+    }
+
+    /**
+     * Drop stale {@code TITLE} on cold start unless this launch is a verified
+     * push tap (notification / OPEN_PUSH / push URI).
+     */
+    private void applyLaunchPushStickyState(@Nullable Intent intent) {
+        if (MyFirebaseMessagingService.isPushNotificationTapIntent(intent)) {
+            String pushId = MyFirebaseMessagingService.resolvePushPostId(this, intent);
+            if (isNumericPushId(pushId)) {
+                pushUpdatedID = pushId.trim();
+                pushNotificationTapAckEligible = true;
+                absorbPushFeedRouting(intent);
+                return;
+            }
+        }
+        if (MyFirebaseMessagingService.isHistoryLauncherFallback(this, intent)) {
+            String pushId = MyFirebaseMessagingService.resolveHistoryDisplayedTitle(this, intent);
+            if (!isNumericPushId(pushId)) {
+                pushId = MyFirebaseMessagingService.resolvePushPostId(this, intent);
+            }
+            if (isNumericPushId(pushId)) {
+                pushUpdatedID = pushId.trim();
+                pushNotificationTapAckEligible = true;
+                absorbPushFeedRouting(intent);
+                return;
+            }
+        }
+        pushNotificationTapAckEligible = false;
+        pushUpdatedID = "0";
+        TITLE_VALUE = 0;
+        clearPushFeedRouting();
+    }
+
+    private boolean shouldRecordPushOpenAck(long postId) {
+        if (!pushNotificationTapAckEligible || postId <= 0L) {
             return false;
         }
+        if (isShareOnlyStickyOpen()) {
+            return false;
+        }
+        if (!isPushStickyFeedOpen() || resolvePushPostIdForFeed() != postId) {
+            return false;
+        }
+        return MyFirebaseMessagingService.isPushNotificationTapIntent(getIntent());
     }
 
     private static boolean isFcmPushIntentUri(@Nullable Uri uri) {
@@ -2533,11 +4995,20 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
 
         try {
             allsharedpreference = new Allsharedpreference(HomePage.this);
-            Gson gson = new Gson();
             String Translation = allsharedpreference.getShared_String(Allsharedpreference.Translator);
-            languageModelResponse = gson.fromJson(Translation, LanguageModelResponse.class);
+            if (Translation != null
+                    && !Translation.isEmpty()
+                    && !Translation.equals(cachedTranslatorJson)) {
+                cachedTranslatorJson = Translation;
+                cachedTranslatorResponse =
+                        new Gson().fromJson(Translation, LanguageModelResponse.class);
+            } else if (Translation == null || Translation.isEmpty()) {
+                cachedTranslatorJson = null;
+                cachedTranslatorResponse = null;
+            }
+            languageModelResponse = cachedTranslatorResponse;
 
-            if (languageModelResponse.getData() != null) {
+            if (languageModelResponse != null && languageModelResponse.getData() != null) {
                 my_feed.setText("" + languageModelResponse.getData().getMyFeed());
                 my_feed_text.setText("" + languageModelResponse.getData().getMyFeed());
 
@@ -3328,6 +5799,10 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
     public BroadcastReceiver CURRENT_LOCATION = new BroadcastReceiver() {
         @Override
         public void onReceive(Context context, Intent intent) {
+            if (currentLocationSwitchInFlight || isFinishing()) {
+                return;
+            }
+            currentLocationSwitchInFlight = true;
             initialCall=false;
 
             try {
@@ -3340,14 +5815,12 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
                     showHomeFeedLoadingReveal();
                     layout_with_data.setVisibility(View.GONE);
                     comment_page.setVisibility(View.GONE);
-                    last_post_id = 0;
-                    skip = 0;
-                    actual_skip = 0;
+                    beginLocalDistrictFeedOpen(false);
                     category_id = -1;
-                    requestSize=0;
-                    isFromLocalArticles=true;
-                    positionx=0;
-                    list=new ArrayList<>();
+                    requestSize = 0;
+                    isFromLocalArticles = true;
+                    positionx = 0;
+                    list = new ArrayList<>();
                     inlist(-1);
 
 
@@ -3381,18 +5854,35 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
                 new Handler().postDelayed(new Runnable() {
                     @Override
                     public void run() {
+                        currentLocationSwitchInFlight = false;
+                        if (isFinishing()) {
+                            return;
+                        }
                         LocalBroadcastManager.getInstance(getContext()).registerReceiver(CURRENT_LOCATION,
                                 new IntentFilter("CURRENT_LOCATION"));
                     }
                 },4000);
 
             } catch (Exception e) {
+                currentLocationSwitchInFlight = false;
                 e.printStackTrace();
             }
 
         }
 
     };
+
+    private final BroadcastReceiver TYPOGRAPHY_APPLIED_RECEIVER =
+            new BroadcastReceiver() {
+                @Override
+                public void onReceive(Context context, Intent intent) {
+                    if (adapter != null) {
+                        adapter.notifyDataSetChangedFlipSafe();
+                    }
+                    applyFooterSlotVisibility();
+                    applyFooterCenterShare();
+                }
+            };
 
     public BroadcastReceiver COMMENT_PAGE_ACTIVE = new BroadcastReceiver() {
         @Override
@@ -3424,8 +5914,12 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
                 showLog("COMMENTS_PAGE");
                 showProgress();
                 comment_page.setVisibility(View.VISIBLE);
-                comment_recycler_view.setVisibility(View.GONE);
-                comment_totoal_count.setVisibility(View.GONE);
+                if (comment_recycler_view != null) {
+                    comment_recycler_view.setVisibility(View.GONE);
+                }
+                if (comment_totoal_count != null) {
+                    comment_totoal_count.setVisibility(View.GONE);
+                }
 
             }
 
@@ -3439,8 +5933,30 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
 
     }
 
+    /** When connectivity returns, retry page-0 feed if the deck is still empty. */
+    private void maybeRetryHomeFeedAfterReconnect() {
+        if (isFinishing() || isDestroyed()) {
+            return;
+        }
+        if (list != null && !list.isEmpty()) {
+            return;
+        }
+        if (isDailyUpdatesMode() || isCalendarMode()) {
+            return;
+        }
+        try {
+            hideHomeFeedLoadingReveal(true);
+            showHomeFeedLoadingReveal();
+            ShowNews_Data_Values(category_id, 0);
+        } catch (Exception ignored) {
+        }
+    }
+
     public void incomment() {
 
+        if (comment_chooseLanguage_models == null) {
+            comment_chooseLanguage_models = new ArrayList<>();
+        }
         layoutCommentProgressbar = findViewById(R.id.layoutCommentProgressbar);
         commet_close = findViewById(R.id.commet_close);
         comment_page = findViewById(R.id.comment_page);
@@ -3459,53 +5975,42 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
             }
         });
 
-        commet_close.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View view) {
+        commet_close.setOnClickListener(view -> closeCommentsOverlay());
 
-                //   player.setPlayWhenReady(true);
-                comment_page.setVisibility(View.GONE);
-                leave_comment_white.setText("");
-                CommonMethods commonMethods = new CommonMethods(HomePage.this);
 
-                InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
-                imm.hideSoftInputFromWindow(leave_comment_white.getWindowToken(), 0);
+        send_btn_layout.setOnClickListener(view -> submitCommentFromCompose());
+
+        leave_comment_white.setOnEditorActionListener((v, actionId, event) -> {
+            if (actionId == android.view.inputmethod.EditorInfo.IME_ACTION_SEND) {
+                submitCommentFromCompose();
+                return true;
             }
+            return false;
         });
 
-
-        send_btn_layout.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View view) {
-                if(leave_comment_white.getText().toString().equalsIgnoreCase("") && leave_comment_white.getText().toString().length()<=0){
-                    Toast.makeText(HomePage.this,"Comment is not empty",Toast.LENGTH_LONG).show();
-                    return;
-                }
-
-                if (leave_comment_white.getText().toString().length() >= 1) {
-                    if(allsharedpreference.getEmailId()!=null && !allsharedpreference.getEmailId().equalsIgnoreCase("")){
-                        postComment();
-                    }else{
-                        try {
-                            Intent intent =
-                                    AccountPicker.newChooseAccountIntent(
-                                            new AccountPicker.AccountChooserOptions.Builder()
-                                                    .setAllowableAccountsTypes(Arrays.asList("com.google"))
-                                                    .setAlwaysShowAccountPicker(true)
-                                                    .setTitleOverrideText("Choose Account For AnyNews")
-                                                    .build());
-                            postCommentActivityListerner.launch(intent);
-                        } catch (ActivityNotFoundException e) {
-                            // TODO
-                        }
-                    }
-
-                } else {
-                    ((InputMethodManager) HomePage.this.getSystemService(Context.INPUT_METHOD_SERVICE)).hideSoftInputFromWindow(leave_comment_white.getWindowToken(), 0);
-
+        leave_comment_white.addTextChangedListener(new android.text.TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {
+                if (send_btn_layout != null) {
+                    send_btn_layout.setVisibility(
+                            s != null && s.toString().trim().length() > 0
+                                    ? View.VISIBLE
+                                    : View.GONE);
                 }
             }
+            @Override public void afterTextChanged(android.text.Editable s) {}
         });
+
+        comment_gif_btn = findViewById(R.id.comment_gif_btn);
+        comment_smiley_btn = findViewById(R.id.comment_smiley_btn);
+        comment_lang_btn = findViewById(R.id.comment_lang_btn);
+        emoji_chip_1 = findViewById(R.id.emoji_chip_1);
+        emoji_chip_2 = findViewById(R.id.emoji_chip_2);
+        emoji_chip_3 = findViewById(R.id.emoji_chip_3);
+        emoji_chip_4 = findViewById(R.id.emoji_chip_4);
+        emoji_chip_5 = findViewById(R.id.emoji_chip_5);
+        wireCommentComposeChrome();
+
         goHomePage.setOnClickListener(
                 view -> {
                     showLog("Check Point #1 : HomePage.setOnClickListener ");
@@ -3539,119 +6044,483 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
             }
         };
         try {
-            ssText.setSpan(clickableSpan, iStart, iEnd, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-            int index = str.indexOf(descriptionDirectionLink) - 1;
-            ssText = ssText.replace(index, iStart, " ");
+            if (iStart >= 0 && iEnd <= str.length()) {
+                ssText.setSpan(clickableSpan, iStart, iEnd, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                if (!TextUtils.isEmpty(descriptionDirectionLink)) {
+                    int linkAt = str.indexOf(descriptionDirectionLink);
+                    if (linkAt > 0 && iStart > linkAt) {
+                        ssText = ssText.replace(linkAt - 1, iStart, " ");
+                    }
+                }
+            }
         } catch (IndexOutOfBoundsException e) {
             e.printStackTrace();
         }
-        textViewCommentsTag.setText(ssText);
-        textViewCommentsTag.setMovementMethod(new MovementMethodTV());
+        if (textViewCommentsTag != null) {
+            textViewCommentsTag.setText(ssText);
+            textViewCommentsTag.setMovementMethod(new MovementMethodTV());
+        }
 
     }
+    private void submitCommentFromCompose() {
+        if (commentPostInFlight) {
+            return;
+        }
+        if (leave_comment_white == null) {
+            return;
+        }
+        if (leave_comment_white.getText().toString().trim().length() <= 0) {
+            Toast.makeText(HomePage.this, "Comment is empty", Toast.LENGTH_LONG).show();
+            return;
+        }
+        if (allsharedpreference.getEmailId() != null
+                && !allsharedpreference.getEmailId().equalsIgnoreCase("")) {
+            postComment();
+        } else {
+            try {
+                Intent intent =
+                        AccountPicker.newChooseAccountIntent(
+                                new AccountPicker.AccountChooserOptions.Builder()
+                                        .setAllowableAccountsTypes(Arrays.asList("com.google"))
+                                        .setAlwaysShowAccountPicker(true)
+                                        .setTitleOverrideText("Choose Account For AnyNews")
+                                        .build());
+                postCommentActivityListerner.launch(intent);
+            } catch (ActivityNotFoundException e) {
+                // no Google account picker
+            }
+        }
+    }
+
     public void postComment(){
+        if (commentPostInFlight || leave_comment_white == null) {
+            return;
+        }
+        try {
+            InputMethodManager imm =
+                    (InputMethodManager)
+                            HomePage.this.getSystemService(Context.INPUT_METHOD_SERVICE);
+            if (imm != null) {
+                imm.hideSoftInputFromWindow(leave_comment_white.getWindowToken(), 0);
+            }
+        } catch (Exception ignored) {
+        }
 
-        ((InputMethodManager) HomePage.this.getSystemService(Context.INPUT_METHOD_SERVICE)).hideSoftInputFromWindow(leave_comment_white.getWindowToken(), 0);
-
-        //   comment_progress.setVisibility(View.VISIBLE);
-        int count = comment_chooseLanguage_models.size() + 1;
-        comment_totoal_count.setText(" Comments ( " + count + " )");
+        if (comment_totoal_count != null) {
+            int existing =
+                    comment_chooseLanguage_models != null
+                            ? comment_chooseLanguage_models.size()
+                            : 0;
+            comment_totoal_count.setText(" Comments ( " + (existing + 1) + " )");
+        }
         WriteComments();
     }
 
-    private void bindCommentsListFromResponse(ListOfCommentsResponse validateUserOtp) {
+    private static long subPostIdOrDefault(@Nullable Long subPostId) {
+        return subPostId != null && subPostId > 0 ? subPostId : 1L;
+    }
+
+    private void wireCommentComposeChrome() {
+        View.OnClickListener emojiClick =
+                v -> {
+                    if (v instanceof TextView) {
+                        insertEmojiIntoComment(((TextView) v).getText().toString());
+                    }
+                };
+        if (emoji_chip_1 != null) {
+            emoji_chip_1.setOnClickListener(emojiClick);
+        }
+        if (emoji_chip_2 != null) {
+            emoji_chip_2.setOnClickListener(emojiClick);
+        }
+        if (emoji_chip_3 != null) {
+            emoji_chip_3.setOnClickListener(emojiClick);
+        }
+        if (emoji_chip_4 != null) {
+            emoji_chip_4.setOnClickListener(emojiClick);
+        }
+        if (emoji_chip_5 != null) {
+            emoji_chip_5.setOnClickListener(emojiClick);
+        }
+        if (comment_smiley_btn != null) {
+            comment_smiley_btn.setOnClickListener(v -> insertEmojiIntoComment("😊"));
+        }
+        if (comment_gif_btn != null) {
+            comment_gif_btn.setOnClickListener(
+                    v ->
+                            Toast.makeText(HomePage.this, "GIF coming soon", Toast.LENGTH_SHORT)
+                                    .show());
+        }
+        if (comment_lang_btn != null) {
+            comment_lang_btn.setOnClickListener(
+                    v -> {
+                        try {
+                            InputMethodManager imm =
+                                    (InputMethodManager)
+                                            getSystemService(Context.INPUT_METHOD_SERVICE);
+                            if (imm != null) {
+                                imm.showInputMethodPicker();
+                            }
+                        } catch (Exception ignored) {
+                        }
+                    });
+        }
+    }
+
+    private void insertEmojiIntoComment(String emoji) {
+        if (leave_comment_white == null || TextUtils.isEmpty(emoji)) {
+            return;
+        }
+        int start = Math.max(leave_comment_white.getSelectionStart(), 0);
+        int end = Math.max(leave_comment_white.getSelectionEnd(), 0);
+        leave_comment_white
+                .getText()
+                .replace(Math.min(start, end), Math.max(start, end), emoji);
+        leave_comment_white.requestFocus();
+    }
+
+    private synchronized boolean tryClaimCommentPost() {
+        if (commentPostInFlight) {
+            return false;
+        }
+        commentPostInFlight = true;
+        return true;
+    }
+
+    private void releaseCommentPostInFlight() {
+        commentPostInFlight = false;
+    }
+
+    private void cancelActiveCommentListCall() {
+        if (activeCommentListCall != null) {
+            activeCommentListCall.cancel();
+            activeCommentListCall = null;
+        }
+    }
+
+    private int beginCommentListFetch() {
+        return ++commentListFetchGen;
+    }
+
+    private boolean isCurrentCommentListFetch(int fetchGen) {
+        return fetchGen == commentListFetchGen;
+    }
+
+    @NonNull
+    private List<ListOfCommentsResponse.Datum> dedupeCommentRows(
+            @Nullable List<ListOfCommentsResponse.Datum> rows) {
+        if (rows == null || rows.isEmpty()) {
+            return new ArrayList<>();
+        }
+        List<ListOfCommentsResponse.Datum> idKept = new ArrayList<>();
+        List<ListOfCommentsResponse.Datum> noId = new ArrayList<>();
+        Set<Long> seenIds = new HashSet<>();
+        for (int i = 0; i < rows.size(); i++) {
+            ListOfCommentsResponse.Datum row = rows.get(i);
+            if (row == null) {
+                continue;
+            }
+            Long id = row.getId();
+            if (id != null && id > 0) {
+                if (!seenIds.add(id)) {
+                    continue;
+                }
+                idKept.add(row);
+            } else {
+                noId.add(row);
+            }
+        }
+        List<ListOfCommentsResponse.Datum> out = new ArrayList<>(idKept.size() + noId.size());
+        out.addAll(idKept);
+        Set<String> seenVisible = new HashSet<>();
+        for (ListOfCommentsResponse.Datum row : noId) {
+            String key = commentListVisibleKey(row);
+            if (!seenVisible.add(key)) {
+                continue;
+            }
+            out.add(row);
+        }
+        return out;
+    }
+
+    @NonNull
+    private static String commentListVisibleKey(@Nullable ListOfCommentsResponse.Datum row) {
+        if (row == null) {
+            return "";
+        }
+        String text =
+                row.getComment() == null
+                        ? ""
+                        : row.getComment().replaceAll("\\s+", " ").trim();
+        long parent =
+                row.getParentCommentId() != null && row.getParentCommentId() > 0
+                        ? row.getParentCommentId()
+                        : 0L;
+        long draft = row.getDraftId() != null ? row.getDraftId() : 0L;
+        long post = row.getPostId() != null ? row.getPostId() : 0L;
+        long minute = 0L;
+        Long commentTime = row.getCommentTime();
+        if (commentTime != null && commentTime > 0) {
+            minute = commentTime / 60000L;
+        }
+        return post + "\u0001" + draft + "\u0001" + parent + "\u0001" + text + "\u0001" + minute;
+    }
+
+    private static ListOfCommentsResponse.Datum mapCommentDatum(
+            @Nullable ListOfCommentsResponse.Datum source) {
+        ListOfCommentsResponse.Datum datum = new ListOfCommentsResponse.Datum();
+        if (source == null) {
+            return datum;
+        }
+        datum.setId(source.getId());
+        datum.setPostId(source.getPostId());
+        datum.setDraftId(source.getDraftId());
+        datum.setUserName(source.getUserName());
+        datum.setComment(source.getComment());
+        datum.setCreatedAt(source.getCreatedAt());
+        datum.setCommentTime(source.getCommentTime());
+        datum.setUser_profile_pic(source.getUser_profile_pic());
+        datum.setEmail(source.getEmail());
+        datum.setParentCommentId(source.getParentCommentId());
+        datum.setReplyCount(source.getReplyCount());
+        datum.setDistrict(source.getDistrict());
+        datum.setUserCommentCount(source.getUserCommentCount());
+        datum.setLikes(source.getLikes());
+        datum.setLikedByMe(source.getLikedByMe());
+        return datum;
+    }
+
+    private void bindCommentsListFromResponse(@Nullable ListOfCommentsResponse validateUserOtp) {
+        bindCommentsListFromResponse(validateUserOtp, commentListFetchGen);
+    }
+
+    private void bindCommentsListFromResponse(
+            @Nullable ListOfCommentsResponse validateUserOtp, int fetchGen) {
+        if (isFinishing() || comment_recycler_view == null) {
+            return;
+        }
         if (validateUserOtp == null || !Boolean.TRUE.equals(validateUserOtp.getSuccess())) {
             return;
         }
-        List<ListOfCommentsResponse.Datum> rows = validateUserOtp.getData();
-        comment_chooseLanguage_models = new ArrayList<>();
-        if (rows != null) {
-            for (int i = 0; i < rows.size(); i++) {
-                ListOfCommentsResponse.Datum src = rows.get(i);
-                if (src == null) {
-                    continue;
-                }
-                ListOfCommentsResponse.Datum datum = new ListOfCommentsResponse.Datum();
-                datum.setId(src.getId());
-                datum.setPostId(src.getPostId());
-                datum.setDraftId(src.getDraftId());
-                datum.setUserName(src.getUserName());
-                datum.setComment(src.getComment());
-                datum.setCreatedAt(src.getCreatedAt());
-                datum.setCommentTime(src.getCommentTime());
-                datum.setUser_profile_pic(src.getUser_profile_pic());
-                datum.setEmail(src.getEmail());
-                comment_chooseLanguage_models.add(datum);
-            }
-        }
-        if (comment_chooseLanguage_models.isEmpty()) {
-            if (comment_recycler_view != null) {
-                comment_recycler_view.setVisibility(View.INVISIBLE);
-            }
-            linear_no_comment_page.setVisibility(View.VISIBLE);
+        if (!isCurrentCommentListFetch(fetchGen)) {
             return;
         }
-        comment_linearlayoutmanager = new LinearLayoutManager(HomePage.this);
-        comment_recycler_view.setLayoutManager(comment_linearlayoutmanager);
+        List<ListOfCommentsResponse.Datum> rows =
+                dedupeCommentRows(validateUserOtp.getData());
+        ArrayList<ListOfCommentsResponse.Datum> mapped = new ArrayList<>(rows.size());
+        for (int i = 0; i < rows.size(); i++) {
+            mapped.add(mapCommentDatum(rows.get(i)));
+        }
+        comment_chooseLanguage_models = mapped;
+        int headerCount = mapped.size();
+        if (validateUserOtp.getCount() != null && validateUserOtp.getCount() >= 0) {
+            headerCount = Math.max(validateUserOtp.getCount(), mapped.size());
+        }
+        applyCommentSheetListOnUiThread(fetchGen, headerCount);
+    }
+
+    private void updateCommentSheetCountDisplay(int count) {
+        if (comment_totoal_count == null) {
+            return;
+        }
+        if (count <= 0) {
+            comment_totoal_count.setVisibility(View.GONE);
+            return;
+        }
         comment_totoal_count.setVisibility(View.VISIBLE);
-        comment_recycler_view.setVisibility(View.VISIBLE);
-        linear_no_comment_page.setVisibility(View.GONE);
-        MailAdapter mMailAdapter = new MailAdapter(
-                HomePage.this,
-                comment_chooseLanguage_models,
-                position -> openReportPage(position),
-                position -> { },
-                position -> { },
-                position -> { });
-        comment_recycler_view.setAdapter(mMailAdapter);
-        comment_totoal_count.setText(" Comments ( " + comment_chooseLanguage_models.size() + " )");
+        comment_totoal_count.setText(" Comments ( " + count + " )");
+    }
+
+    /** Paint sheet list + count on the UI thread; ignores stale fetch generations. */
+    private void applyCommentSheetListOnUiThread(int fetchGen, int headerCount) {
+        Runnable apply =
+                () -> {
+                    if (isFinishing()
+                            || (fetchGen >= 0 && !isCurrentCommentListFetch(fetchGen))) {
+                        return;
+                    }
+                    if (comment_recycler_view == null) {
+                        return;
+                    }
+                    try {
+                        if (comment_chooseLanguage_models == null
+                                || comment_chooseLanguage_models.isEmpty()) {
+                            comment_recycler_view.setVisibility(View.INVISIBLE);
+                            if (linear_no_comment_page != null) {
+                                linear_no_comment_page.setVisibility(View.VISIBLE);
+                            }
+                            updateCommentSheetCountDisplay(0);
+                            return;
+                        }
+                        if (linear_no_comment_page != null) {
+                            linear_no_comment_page.setVisibility(View.GONE);
+                        }
+                        updateCommentSheetCountDisplay(headerCount);
+                        comment_recycler_view.setVisibility(View.VISIBLE);
+                        if (comment_linearlayoutmanager == null) {
+                            comment_linearlayoutmanager =
+                                    new LinearLayoutManager(HomePage.this);
+                            comment_recycler_view.setLayoutManager(comment_linearlayoutmanager);
+                        }
+                        if (commentMailAdapter == null) {
+                            commentMailAdapter =
+                                    new MailAdapter(
+                                            HomePage.this,
+                                            comment_chooseLanguage_models,
+                                            position -> openReportPage(position),
+                                            position -> { },
+                                            position -> { },
+                                            position -> { });
+                            comment_recycler_view.setAdapter(commentMailAdapter);
+                        } else {
+                            commentMailAdapter.setComments(comment_chooseLanguage_models);
+                        }
+                    } catch (Exception e) {
+                        Logone.w(e, "applyCommentSheetListOnUiThread");
+                    }
+                };
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            apply.run();
+        } else {
+            runOnUiThread(apply);
+        }
+    }
+
+    private void mergeSavedCommentIntoSheet(
+            long postId,
+            long subPostId,
+            @NonNull String textBody,
+            @Nullable Long commentId,
+            @Nullable Long parentCommentId) {
+        if (commentId == null || commentId <= 0) {
+            return;
+        }
+        String trimmed = textBody.trim();
+        if (trimmed.isEmpty()) {
+            return;
+        }
+        if (comment_chooseLanguage_models == null) {
+            comment_chooseLanguage_models = new ArrayList<>();
+        }
+        for (ListOfCommentsResponse.Datum existing : comment_chooseLanguage_models) {
+            if (existing != null
+                    && existing.getId() != null
+                    && existing.getId().equals(commentId)) {
+                return;
+            }
+        }
+        ListOfCommentsResponse.Datum row = new ListOfCommentsResponse.Datum();
+        row.setId(commentId);
+        row.setPostId(postId);
+        row.setDraftId(
+                (long)
+                        SharedPrefsData.getInt(
+                                getApplicationContext(), Constants.DraftID, Constants.PREF_NAME));
+        row.setComment(trimmed);
+        row.setCommentTime(System.currentTimeMillis());
+        String email = allsharedpreference.getEmailId();
+        if (!TextUtils.isEmpty(email)) {
+            row.setEmail(email);
+        }
+        if (parentCommentId != null && parentCommentId > 0) {
+            row.setParentCommentId(parentCommentId);
+        }
+        String district = DistrictLabelHelper.resolveDisplayLabel(HomePage.this);
+        if (!TextUtils.isEmpty(district)) {
+            row.setDistrict(district);
+        }
+        comment_chooseLanguage_models.add(0, mapCommentDatum(row));
+        int shownAfterMerge =
+                Math.max(
+                        comment_chooseLanguage_models.size(),
+                        headerCountHintForOpenSheet() + 1);
+        applyCommentSheetListOnUiThread(-1, shownAfterMerge);
+    }
+
+    private int headerCountHintForOpenSheet() {
+        if (comment_totoal_count == null || comment_totoal_count.getVisibility() != View.VISIBLE) {
+            return comment_chooseLanguage_models != null ? comment_chooseLanguage_models.size() : 0;
+        }
+        try {
+            String t = comment_totoal_count.getText().toString();
+            int open = t.indexOf('(');
+            int close = t.indexOf(')');
+            if (open >= 0 && close > open) {
+                return Integer.parseInt(t.substring(open + 1, close).trim());
+            }
+        } catch (Exception ignored) {
+        }
+        return comment_chooseLanguage_models != null ? comment_chooseLanguage_models.size() : 0;
     }
 
     @Override
     public void OpenComments(Long post_id, Long sub_post_id) {
-        if (post_id == null || post_id <= 0) {
+        if (post_id == null || post_id <= 0 || isFinishing()) {
             return;
         }
+        commentSheetPostId = post_id;
+        commentSheetSubPostId = subPostIdOrDefault(sub_post_id);
 
-            showProgress();
+        showProgress();
 
         comment_chooseLanguage_models = new ArrayList<>();
         comment_chooseLanguage_models.clear();
-        JsonObject otp = getAllCommentRequestData(post_id, sub_post_id);
-        linear_no_comment_page.setVisibility(View.GONE);
+        JsonObject otp = getAllCommentRequestData(commentSheetPostId, commentSheetSubPostId);
+        if (linear_no_comment_page != null) {
+            linear_no_comment_page.setVisibility(View.GONE);
+        }
+        cancelActiveCommentListCall();
+        final int fetchGen = beginCommentListFetch();
         APIService apiService = RestApiClient.getClient().create(APIService.class);
-        Call<EncreptionRequest> otp_generation = apiService.List_All_Comment_For_Article("v3", otp);
+        activeCommentListCall = apiService.List_All_Comment_For_Article("v3", otp);
         try {
-            otp_generation.enqueue(new Callback<EncreptionRequest>() {
+            activeCommentListCall.enqueue(
+                    new Callback<EncreptionRequest>() {
 
-                @Override
-                public void onResponse(Call<EncreptionRequest> call, Response<EncreptionRequest> response) {
-                    hideProgress();
-                    if (response == null || !response.isSuccessful()) {
-                        return;
-                    }
-                    EncreptionRequest encreptionRequest = response.body();
-                    if (encreptionRequest == null || encreptionRequest.getData() == null) {
-                        return;
-                    }
-                    String encrpt_data = decrypt(encreptionRequest.getData());
-                    showLog("comments response:"+encrpt_data);
-                    Gson gsonObj = new Gson();
-                    ListOfCommentsResponse validateUserOtp = gsonObj.fromJson(encrpt_data, ListOfCommentsResponse.class);
-                    bindCommentsListFromResponse(validateUserOtp);
-                }
+                        @Override
+                        public void onResponse(
+                                Call<EncreptionRequest> call,
+                                Response<EncreptionRequest> response) {
+                            if (call.isCanceled()) {
+                                return;
+                            }
+                            activeCommentListCall = null;
+                            try {
+                                if (!isCurrentCommentListFetch(fetchGen)) {
+                                    return;
+                                }
+                                if (response == null || !response.isSuccessful()) {
+                                    return;
+                                }
+                                EncreptionRequest encreptionRequest = response.body();
+                                if (encreptionRequest == null || encreptionRequest.getData() == null) {
+                                    return;
+                                }
+                                String encrpt_data = decrypt(encreptionRequest.getData());
+                                showLog("comments response:" + encrpt_data);
+                                ListOfCommentsResponse validateUserOtp =
+                                        new Gson().fromJson(encrpt_data, ListOfCommentsResponse.class);
+                                bindCommentsListFromResponse(validateUserOtp, fetchGen);
+                            } catch (Exception e) {
+                                Logone.w(e, "OpenComments onResponse");
+                            } finally {
+                                hideProgress();
+                            }
+                        }
 
-                @Override
-                public void onFailure(Call<EncreptionRequest> call, Throwable t) {
-                    hideProgress();
-
-
-                }
-            });
+                        @Override
+                        public void onFailure(Call<EncreptionRequest> call, Throwable t) {
+                            if (!call.isCanceled()) {
+                                activeCommentListCall = null;
+                                hideProgress();
+                            }
+                        }
+                    });
 
         } catch (Exception e) {
-            e.printStackTrace();
+            activeCommentListCall = null;
             hideProgress();
+            Logone.w(e, "OpenComments");
         }
     }
 
@@ -3727,39 +6596,84 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
     public void onFlippedToAppear(FlipView v) {
         Logone.v(LOG_TAG, ""+v.getAdapter());
         showLog("onFlippedToAppear");
+        try {
+            if (isDailyUpdatesMode() || isCalendarMode()) {
+                return;
+            }
+            if (list != null
+                    && !list.isEmpty()
+                    && layout_with_out_data != null
+                    && layout_with_out_data.getVisibility() == View.VISIBLE) {
+                hideHomeFeedLoadingReveal(true);
+                if (layout_with_data != null) {
+                    layout_with_data.setVisibility(View.VISIBLE);
+                }
+                if (mFlipView != null) {
+                    mFlipView.setVisibility(View.VISIBLE);
+                }
+                if (txtNoData != null) {
+                    txtNoData.setVisibility(View.GONE);
+                }
+            }
+        } catch (Exception ignored) {
+        }
     }
-    public  void pauseVideo(){
+    /**
+     * Mid-flip pause: stop audible playback only. No seek/stop/release (janks 3D flip).
+     * Full cleanup after settle via {@link #teardownFlipVideoPlayers()}.
+     */
+    private void pauseVideoLight() {
         try {
             FlipperAdapter.pauseVideo();
         } catch (Exception ignored) {
         }
-        try{
-            showLog("youTubePlayerViewHalf pause");
+        try {
             if (FlipperAdapter.youTubePlayerViewHalf != null) {
-                showLog("youTubePlayerViewHalf pause");
-                FlipperAdapter. youTubePlayerViewHalf.pause();
-                if(adapter != null && adapter.customPlayerUiController!=null){
-                    adapter.customPlayerUiController.showUiControlls();
-                }
-                if(adapter != null && adapter.fullVideocustomPlayerUiController!=null){
-                    adapter.fullVideocustomPlayerUiController.showUiControlls();
-                }
+                FlipperAdapter.youTubePlayerViewHalf.pause();
             }
-        }catch (Exception e){
+        } catch (Exception e) {
             e.printStackTrace();
         }
-        try{
+        try {
             if (FlipperAdapter.exoPlayer != null) {
                 FlipperAdapter.exoPlayer.setPlayWhenReady(false);
                 try {
                     FlipperAdapter.exoPlayer.pause();
                 } catch (Exception ignored) {
                 }
+            }
+        } catch (Exception e) {
+            e.printStackTrace();
+        }
+    }
+
+    /**
+     * Heavier pause outside active flip (onPause, etc.). During flip use
+     * {@link #pauseVideoLight()} + deferred {@link #teardownFlipVideoPlayers()}.
+     */
+    public void pauseVideo() {
+        pauseVideoLight();
+        try {
+            if (FlipperAdapter.youTubePlayerViewHalf != null) {
+                if (adapter != null) {
+                    if (adapter.customPlayerUiController != null) {
+                        adapter.customPlayerUiController.showUiControlls();
+                    }
+                    if (adapter.fullVideocustomPlayerUiController != null) {
+                        adapter.fullVideocustomPlayerUiController.showUiControlls();
+                    }
+                }
+            }
+            FlipperAdapter.isFullYoutubeVideoIsInitialized = false;
+        } catch (Exception e) {
+            e.printStackTrace();
+        }
+        try {
+            if (FlipperAdapter.exoPlayer != null) {
                 FlipperAdapter.exoPlayer.stop();
                 FlipperAdapter.exoPlayer.seekTo(0);
-                //youTubePlayerViewHalf.cueVideo(videoURL,0);
             }
-        }catch (Exception e){
+        } catch (Exception e) {
             e.printStackTrace();
         }
         try {
@@ -3775,6 +6689,48 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
             }
         } catch (Exception ignored) {
         }
+    }
+
+    /** Heavier video cleanup after flip animation finishes (not on video destinations). */
+    private void teardownFlipVideoPlayers() {
+        try {
+            boolean landingOnVideo = post_type != null
+                    && (post_type.equalsIgnoreCase("full_video")
+                    || post_type.equalsIgnoreCase("normal_video")
+                    || post_type.equalsIgnoreCase("google_vasttag"));
+            if (landingOnVideo) {
+                return;
+            }
+            if (!FlipperAdapter.hasActiveVideoPlayer()) {
+                return;
+            }
+            FlipperAdapter.releaseActiveExoPlayer();
+            try {
+                if (FlipperAdapter.youTubePlayerViewHalf != null) {
+                    FlipperAdapter.youTubePlayerViewHalf.pause();
+                    FlipperAdapter.youTubePlayerViewHalf = null;
+                }
+            } catch (Exception ignored) {
+            }
+        } catch (Exception e) {
+            e.printStackTrace();
+        }
+    }
+
+    private void scheduleFlipVideoTeardownAfterSettle() {
+        if (flipVideoTeardownRunnable != null) {
+            flipSettleHandler.removeCallbacks(flipVideoTeardownRunnable);
+            flipVideoTeardownRunnable = null;
+        }
+        flipVideoTeardownRunnable =
+                () -> {
+                    flipVideoTeardownRunnable = null;
+                    if (isFinishing() || isDestroyed()) {
+                        return;
+                    }
+                    teardownFlipVideoPlayers();
+                };
+        flipSettleHandler.postDelayed(flipVideoTeardownRunnable, FLIP_VIDEO_TEARDOWN_MS);
     }
 
     @Override
@@ -3795,6 +6751,113 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
             adapter.flushPendingAdapterNotifyIfNeeded();
         } catch (Exception ignored) {
         }
+    }
+
+    private void cancelVideoAutoplayStart() {
+        if (videoAutoplayStartRunnable != null) {
+            flipSettleHandler.removeCallbacks(videoAutoplayStartRunnable);
+            if (mFlipView != null) {
+                mFlipView.removeCallbacks(videoAutoplayStartRunnable);
+            }
+            videoAutoplayStartRunnable = null;
+        }
+    }
+
+    /**
+     * After FlipView settles, start the visible Exo/YouTube card when admin autoplay allows
+     * (main, local, special, and other flip feeds).
+     */
+    private void scheduleSettledVideoAutoplay(final int settlePos) {
+        cancelVideoAutoplayStart();
+        if (isDailyUpdatesMode() || isCalendarMode()) {
+            return;
+        }
+        if (list == null || settlePos < 0 || settlePos >= list.size()) {
+            return;
+        }
+        ModelClass.Datum datum = list.get(settlePos);
+        if (datum == null) {
+            return;
+        }
+        EdgeFeedPostNormalizer.normalize(datum);
+        final String postType = datum.getPostType();
+        if (postType == null || !VideoAutoplayConfig.shouldAutoplayOnSettle(this, postType)) {
+            return;
+        }
+        final long generation = ++videoAutoplayScheduleGeneration;
+        videoAutoplayStartRunnable = () -> {
+            videoAutoplayStartRunnable = null;
+            if (generation != videoAutoplayScheduleGeneration) {
+                return;
+            }
+            if (isFinishing() || isDestroyed() || positionx != settlePos) {
+                return;
+            }
+            if (!VideoAutoplayConfig.shouldAutoplayOnSettle(HomePage.this, postType)) {
+                return;
+            }
+            if (adapter == null || mFlipView == null) {
+                return;
+            }
+            if (mFlipView.mIsFlipping) {
+                flipSettleHandler.postDelayed(
+                        () -> scheduleSettledVideoAutoplay(settlePos), 220L);
+                return;
+            }
+            try {
+                if (adapter != null) {
+                    adapter.clearUserPausedVideoAutoplay();
+                }
+                View page = getCurrentFlipPageView();
+                if (page == null) {
+                    page = getFlipChildForShare();
+                }
+                adapter.tryAutoplaySettledExoVideo(settlePos, page);
+                adapter.maybeAutoplayVisibleVideo(page, settlePos);
+            } catch (Exception ignored) {
+            }
+        };
+        flipSettleHandler.postDelayed(videoAutoplayStartRunnable, VIDEO_AUTOPLAY_START_DELAY_MS);
+    }
+
+    /**
+     * Page-0 / special-tab feed paint: getView can finish before the first flip
+     * settle, so Exo full-video cards need the same post-bind autoplay as main.
+     */
+    private void scheduleSettledVideoAutoplayAfterFeedPaint() {
+        if (isDailyUpdatesMode() || isCalendarMode()) {
+            return;
+        }
+        final int settlePos = positionx;
+        if (list == null || settlePos < 0 || settlePos >= list.size()) {
+            return;
+        }
+        Runnable retry =
+                () -> {
+                    if (isFinishing() || isDestroyed() || positionx != settlePos) {
+                        return;
+                    }
+                    scheduleSettledVideoAutoplay(settlePos);
+                };
+        try {
+            if (mFlipView != null) {
+                mFlipView.post(retry);
+                mFlipView.postDelayed(retry, VIDEO_AUTOPLAY_START_DELAY_MS + 150L);
+                if (isSpecialFeedActive()) {
+                    mFlipView.postDelayed(retry, VIDEO_AUTOPLAY_START_DELAY_MS + 600L);
+                    mFlipView.postDelayed(retry, VIDEO_AUTOPLAY_START_DELAY_MS + 1200L);
+                }
+            } else {
+                flipSettleHandler.postDelayed(retry, VIDEO_AUTOPLAY_START_DELAY_MS + 150L);
+            }
+        } catch (Exception ignored) {
+            flipSettleHandler.postDelayed(retry, VIDEO_AUTOPLAY_START_DELAY_MS + 150L);
+        }
+    }
+
+    /** Current flip list index (package-visible feed position). */
+    public int getCurrentFlipListIndex() {
+        return positionx;
     }
 
     /** Live FlipView page on screen (null if unavailable). */
@@ -3837,9 +6900,7 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
                                 no_internet.setVisibility(View.GONE);
 
                                 isConnected = true;
-                                //do your processing here ---
-                                //if you need to post any data to the server or get status
-                                //update from the server
+                                maybeRetryHomeFeedAfterReconnect();
                             }
                             return true;
                         }
@@ -3858,82 +6919,345 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
         }
     }
 
-    private JsonObject getCommentRequestData() {
-
-        long post_id = list.get(positionx).getPostId();
-        long sub_post_id = list.get(positionx).getSubPostId();
+    private JsonObject getCommentRequestData(
+            long post_id, long sub_post_id, String textBody, Long parentCommentId) {
         ListOfCommentsRequest requestModel = new ListOfCommentsRequest();
-        requestModel.setDraftId(SharedPrefsData.getInt(getApplicationContext(), Constants.DraftID, Constants.PREF_NAME));
+        requestModel.setDraftId(
+                SharedPrefsData.getInt(getApplicationContext(), Constants.DraftID, Constants.PREF_NAME));
         requestModel.setPostId(post_id);
         requestModel.setSubPostId(sub_post_id);
         requestModel.setUserid(allsharedpreference.getEmailId());
-        requestModel.setComment("" + leave_comment_white.getText().toString());
+        requestModel.setComment(textBody == null ? "" : textBody);
+
+        if (parentCommentId != null && parentCommentId > 0) {
+            requestModel.setParentCommentId(parentCommentId);
+        }
 
         String jsonString = new com.google.gson.Gson().toJson(requestModel);
-        String encrpt_data = null;
-        showLog("API COMMENT REQUEST :" + jsonString.toString());
-        encrpt_data = encrypt(jsonString);
+        showLog("API COMMENT REQUEST :" + jsonString);
+        String encrpt_data = encrypt(jsonString);
         EncritonRequestData Encriton_Request = new EncritonRequestData();
         Encriton_Request.setData(encrpt_data);
         return new Gson().toJsonTree(Encriton_Request).getAsJsonObject();
     }
 
     private void WriteComments() {
+        if (isFinishing() || leave_comment_white == null) {
+            return;
+        }
+        if (!tryClaimCommentPost()) {
+            return;
+        }
+        long post_id = commentSheetPostId > 0 ? commentSheetPostId : 0L;
+        long sub_post_id = commentSheetSubPostId;
+        if (post_id <= 0
+                && list != null
+                && positionx >= 0
+                && positionx < list.size()
+                && list.get(positionx) != null
+                && list.get(positionx).getPostId() != null) {
+            post_id = list.get(positionx).getPostId();
+            sub_post_id = subPostIdOrDefault(list.get(positionx).getSubPostId());
+        }
+        if (post_id <= 0) {
+            releaseCommentPostInFlight();
+            Toast.makeText(this, "Unable to send comment", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        final String textBody =
+                leave_comment_white.getText() != null
+                        ? leave_comment_white.getText().toString()
+                        : "";
+        if (textBody.trim().isEmpty()) {
+            releaseCommentPostInFlight();
+            Toast.makeText(this, "Comment is empty", Toast.LENGTH_LONG).show();
+            return;
+        }
+        final long postIdFinal = post_id;
+        final long subPostIdFinal = sub_post_id;
+        final long sentAtMs = System.currentTimeMillis();
 
-        linear_no_comment_page.setVisibility(View.GONE);
-        JsonObject otp = getCommentRequestData();
-        showProgress();
+        setCommentSendUiBusy(true);
+        if (linear_no_comment_page != null) {
+            linear_no_comment_page.setVisibility(View.GONE);
+        }
+
+        JsonObject otp;
+        try {
+            otp = getCommentRequestData(postIdFinal, subPostIdFinal, textBody, null);
+        } catch (Exception e) {
+            releaseCommentPostInFlight();
+            setCommentSendUiBusy(false);
+            toastCommentSendFailure(null);
+            return;
+        }
 
         APIService apiService = RestApiClient.getClient().create(APIService.class);
-
         Call<EncreptionRequest> otp_generation = apiService.comment("v3", otp);
         try {
-            otp_generation.enqueue(new Callback<EncreptionRequest>() {
+            otp_generation.enqueue(
+                    new Callback<EncreptionRequest>() {
 
-                //@RequiresApi(api = Build.VERSION_CODES.O)
-                @Override
-                public void onResponse(Call<EncreptionRequest> call, Response<EncreptionRequest> response) {
-                    hideProgress();
+                        @Override
+                        public void onResponse(
+                                Call<EncreptionRequest> call,
+                                Response<EncreptionRequest> response) {
+                            if (isFinishing()) {
+                                releaseCommentPostInFlight();
+                                setCommentSendUiBusy(false);
+                                return;
+                            }
+                            CommentResponuse parsed = null;
+                            boolean parsedOk = false;
+                            try {
+                                EncreptionRequest encreptionRequest =
+                                        response != null ? response.body() : null;
+                                if (encreptionRequest != null && encreptionRequest.getData() != null) {
+                                    String encrpt_data = decrypt(encreptionRequest.getData());
+                                    parsed =
+                                            new Gson().fromJson(encrpt_data, CommentResponuse.class);
+                                    parsedOk = parsed != null;
+                                }
+                            } catch (Exception e) {
+                                Logone.w(e, "WriteComments decrypt");
+                                parsedOk = false;
+                            }
 
-                    EncreptionRequest encreptionRequest = response.body();
-                    String encrpt_data = null;
-                    /*if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
-                        encrpt_data = decrypt(encreptionRequest.getData());
-                    }*/
-                    encrpt_data = decrypt(encreptionRequest.getData());
+                            if (parsedOk && parsed.wasSaved()) {
+                                applySuccessfulCommentSend(
+                                        postIdFinal,
+                                        subPostIdFinal,
+                                        parsed,
+                                        textBody);
+                                return;
+                            }
+                            if (parsedOk
+                                    && Boolean.FALSE.equals(parsed.getSuccess())
+                                    && !Boolean.TRUE.equals(parsed.getSaved())) {
+                                releaseCommentPostInFlight();
+                                setCommentSendUiBusy(false);
+                                toastCommentSendFailure(parsed.getMsg());
+                                return;
+                            }
+                            confirmSavedCommentOrToast(
+                                    postIdFinal, subPostIdFinal, textBody, null, sentAtMs);
+                        }
 
-                    Gson gsonObj = new Gson();
-                    CommentResponuse validateUserOtp = gsonObj.fromJson(encrpt_data, CommentResponuse.class);
-
-
-                    if (validateUserOtp.getSuccess()) {
-
-                        leave_comment_white.setText("");
-
-                        comment_recycler_view.setVisibility(View.GONE);
-                        comment_totoal_count.setVisibility(View.GONE);
-
-                        long post_id = list.get(positionx).getPostId();
-                        long sub_post_id = list.get(positionx).getSubPostId();
-
-                        OpenComment(post_id, sub_post_id);
-
-
-                    } else {
-
-
-                    }
-
-                }
-
-                @Override
-                public void onFailure(Call<EncreptionRequest> call, Throwable t) {
-                    hideProgress();
-
-
-                }
-            });
+                        @Override
+                        public void onFailure(Call<EncreptionRequest> call, Throwable t) {
+                            if (isFinishing()) {
+                                releaseCommentPostInFlight();
+                                setCommentSendUiBusy(false);
+                                return;
+                            }
+                            confirmSavedCommentOrToast(
+                                    postIdFinal, subPostIdFinal, textBody, null, sentAtMs);
+                        }
+                    });
         } catch (Exception e) {
+            releaseCommentPostInFlight();
+            setCommentSendUiBusy(false);
+            Logone.w(e, "WriteComments");
+            toastCommentSendFailure(null);
+        }
+    }
+
+    private void applySuccessfulCommentSend(
+            long post_id,
+            long sub_post_id,
+            CommentResponuse parsed,
+            @NonNull String sentText) {
+        Runnable afterSave =
+                () -> {
+                    if (isFinishing()) {
+                        releaseCommentPostInFlight();
+                        setCommentSendUiBusy(false);
+                        return;
+                    }
+                    if (leave_comment_white != null) {
+                        leave_comment_white.setText("");
+                    }
+                    try {
+                        bumpLocalCommentCount(post_id, parsed);
+                    } catch (Exception e) {
+                        Logone.w(e, "bumpLocalCommentCount");
+                    }
+                    mergeSavedCommentIntoSheet(
+                            post_id, sub_post_id, sentText, parsed.getCommentId(), null);
+                    refreshCommentsListAfterPost(post_id, sub_post_id, true);
+                };
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            afterSave.run();
+        } else {
+            runOnUiThread(afterSave);
+        }
+    }
+
+    private void toastCommentSendFailure(String serverMsg) {
+        String message = serverMsg == null ? "" : serverMsg.trim();
+        String lower = message.toLowerCase(Locale.US);
+        boolean showServer =
+                !message.isEmpty()
+                        && message.length() <= 140
+                        && !lower.contains("e11000")
+                        && !lower.contains("mongo")
+                        && !lower.contains("exception")
+                        && !lower.contains("syntax");
+        Toast.makeText(
+                        HomePage.this,
+                        showServer ? message : "Comment failed — try again",
+                        Toast.LENGTH_SHORT)
+                .show();
+    }
+
+    /**
+     * Add_Comment can save then drop the HTTP response (timeout/proxy). Re-list and
+     * match this send before showing a generic failure.
+     */
+    private void confirmSavedCommentOrToast(
+            long postId,
+            long subPostId,
+            String textBody,
+            Long parentId,
+            long sentAtMs) {
+        try {
+            cancelActiveCommentListCall();
+            final int fetchGen = beginCommentListFetch();
+            JsonObject otp = getAllCommentRequestData(postId, subPostId);
+            APIService apiService = RestApiClient.getClient().create(APIService.class);
+            activeCommentListCall = apiService.List_All_Comment_For_Article("v3", otp);
+            activeCommentListCall.enqueue(
+                    new Callback<EncreptionRequest>() {
+                        @Override
+                        public void onResponse(
+                                Call<EncreptionRequest> call,
+                                Response<EncreptionRequest> response) {
+                            if (call.isCanceled()) {
+                                return;
+                            }
+                            activeCommentListCall = null;
+                            releaseCommentPostInFlight();
+                            setCommentSendUiBusy(false);
+                            if (isFinishing()) {
+                                return;
+                            }
+                            boolean found = false;
+                            ListOfCommentsResponse parsed = null;
+                            try {
+                                if (!isCurrentCommentListFetch(fetchGen)) {
+                                    return;
+                                }
+                                EncreptionRequest body =
+                                        response != null ? response.body() : null;
+                                if (body != null && body.getData() != null) {
+                                    parsed =
+                                            new Gson()
+                                                    .fromJson(
+                                                            decrypt(body.getData()),
+                                                            ListOfCommentsResponse.class);
+                                    found =
+                                            commentListContainsRecentSend(
+                                                    parsed, textBody, parentId, sentAtMs);
+                                }
+                            } catch (Exception ignored) {
+                            }
+                            if (found && parsed != null) {
+                                if (leave_comment_white != null) {
+                                    leave_comment_white.setText("");
+                                }
+                                try {
+                                    bumpLocalCommentCount(postId, null);
+                                } catch (Exception e) {
+                                    Logone.w(e, "bumpLocalCommentCount confirm");
+                                }
+                                bindCommentsListFromResponse(parsed, fetchGen);
+                                return;
+                            }
+                            toastCommentSendFailure(null);
+                        }
+
+                        @Override
+                        public void onFailure(Call<EncreptionRequest> call, Throwable t) {
+                            if (call.isCanceled()) {
+                                return;
+                            }
+                            activeCommentListCall = null;
+                            releaseCommentPostInFlight();
+                            setCommentSendUiBusy(false);
+                            if (!isFinishing()) {
+                                toastCommentSendFailure(null);
+                            }
+                        }
+                    });
+        } catch (Exception e) {
+            releaseCommentPostInFlight();
+            setCommentSendUiBusy(false);
+            toastCommentSendFailure(null);
+        }
+    }
+
+    private boolean commentListContainsRecentSend(
+            ListOfCommentsResponse parsed,
+            String textBody,
+            Long parentId,
+            long sentAtMs) {
+        if (parsed == null
+                || !Boolean.TRUE.equals(parsed.getSuccess())
+                || parsed.getData() == null) {
+            return false;
+        }
+        String want = textBody == null ? "" : textBody.trim();
+        if (want.isEmpty()) {
+            return false;
+        }
+        long wantParent = parentId != null && parentId > 0 ? parentId : 0L;
+        int myDraft =
+                SharedPrefsData.getInt(this, Constants.DraftID, Constants.PREF_NAME);
+        for (int i = 0; i < parsed.getData().size(); i++) {
+            ListOfCommentsResponse.Datum row = parsed.getData().get(i);
+            if (row == null || row.getComment() == null) {
+                continue;
+            }
+            if (!want.equals(row.getComment().trim())) {
+                continue;
+            }
+            long rowParent =
+                    row.getParentCommentId() != null ? row.getParentCommentId() : 0L;
+            if (rowParent != wantParent) {
+                continue;
+            }
+            if (myDraft > 0 && (row.getDraftId() == null || row.getDraftId() != myDraft)) {
+                continue;
+            }
+            Long commentTime = row.getCommentTime();
+            if (commentTime == null || commentTime < sentAtMs - 15000L) {
+                continue;
+            }
+            return true;
+        }
+        return false;
+    }
+
+    private void setCommentSendUiBusy(boolean busy) {
+        try {
+            if (send_btn_layout != null) {
+                send_btn_layout.setEnabled(!busy);
+                send_btn_layout.setAlpha(busy ? 0.45f : 1f);
+            }
+            if (comment_progress != null) {
+                comment_progress.setVisibility(busy ? View.VISIBLE : View.GONE);
+            }
+            if (!busy && send_btn_layout != null && leave_comment_white != null) {
+                boolean hasText =
+                        leave_comment_white.getText().toString().trim().length() > 0;
+                send_btn_layout.setVisibility(hasText ? View.VISIBLE : View.GONE);
+            } else if (busy && send_btn_layout != null) {
+                send_btn_layout.setVisibility(View.GONE);
+            }
+            if (leave_comment_white != null) {
+                leave_comment_white.setEnabled(!busy);
+            }
+        } catch (Exception ignored) {
         }
     }
 
@@ -3955,54 +7279,180 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
         return new Gson().toJsonTree(Encriton_Request).getAsJsonObject();
     }
 
-    private void OpenComment(long post_id, long sub_post_id) {
-        showProgress();
-        comment_chooseLanguage_models = new ArrayList<>();
-        comment_chooseLanguage_models.clear();
+    private void bumpLocalCommentCount(long postId, @Nullable CommentResponuse parsed) {
+        if (list == null || postId <= 0) {
+            return;
+        }
+        for (ModelClass.Datum row : list) {
+            if (row == null || row.getPostId() == null || row.getPostId() != postId) {
+                continue;
+            }
+            long sub = subPostIdOrDefault(row.getSubPostId());
+            int n = row.getComments() == null ? 0 : row.getComments();
+            if (parsed != null
+                    && parsed.getComments() != null
+                    && parsed.getComments() >= n) {
+                n = parsed.getComments();
+            } else {
+                n = n + 1;
+                LocalEngagementStore.bumpComment(getApplicationContext(), postId, sub, 1);
+            }
+            row.setComments(n);
+            LocalEngagementStore.rememberCounts(
+                    getApplicationContext(), postId, sub, null, null, row.getComments());
+            if (adapter != null) {
+                adapter.applyCommentCountToVisibleFlipPage(postId, row.getComments());
+            }
+            break;
+        }
+    }
+
+    /** Reload comment sheet after Add_Comment; optional send-lock release for post-send path. */
+    private void refreshCommentsListAfterPost(
+            long post_id, long sub_post_id, boolean releaseSendLock) {
+        if (isFinishing()) {
+            if (releaseSendLock) {
+                releaseCommentPostInFlight();
+                setCommentSendUiBusy(false);
+            }
+            return;
+        }
+        if (sub_post_id <= 0) {
+            sub_post_id = 1L;
+        }
+        cancelActiveCommentListCall();
+        final int fetchGen = beginCommentListFetch();
         JsonObject otp = getAllCommentRequestData(post_id, sub_post_id);
-        linear_no_comment_page.setVisibility(View.GONE);
-
-
+        if (linear_no_comment_page != null) {
+            linear_no_comment_page.setVisibility(View.GONE);
+        }
         APIService apiService = RestApiClient.getClient().create(APIService.class);
-        Call<EncreptionRequest> otp_generation = apiService.List_All_Comment_For_Article("v3", otp);
+        activeCommentListCall = apiService.List_All_Comment_For_Article("v3", otp);
         try {
-            otp_generation.enqueue(new Callback<EncreptionRequest>() {
+            activeCommentListCall.enqueue(
+                    new Callback<EncreptionRequest>() {
 
-                @Override
-                public void onResponse(Call<EncreptionRequest> call, Response<EncreptionRequest> response) {
-                    hideProgress();
-                    if (response == null || !response.isSuccessful()) {
-                        return;
-                    }
-                    EncreptionRequest encreptionRequest = response.body();
-                    if (encreptionRequest == null || encreptionRequest.getData() == null) {
-                        return;
-                    }
-                    String encrpt_data = decrypt(encreptionRequest.getData());
-                    showLog("comments response:"+encrpt_data);
+                        @Override
+                        public void onResponse(
+                                Call<EncreptionRequest> call,
+                                Response<EncreptionRequest> response) {
+                            if (call.isCanceled()) {
+                                return;
+                            }
+                            activeCommentListCall = null;
+                            if (releaseSendLock) {
+                                releaseCommentPostInFlight();
+                                setCommentSendUiBusy(false);
+                            }
+                            try {
+                                if (!isCurrentCommentListFetch(fetchGen)) {
+                                    return;
+                                }
+                                if (response == null || !response.isSuccessful()) {
+                                    return;
+                                }
+                                EncreptionRequest encreptionRequest = response.body();
+                                if (encreptionRequest == null || encreptionRequest.getData() == null) {
+                                    return;
+                                }
+                                String encrpt_data = decrypt(encreptionRequest.getData());
+                                showLog("comments response:" + encrpt_data);
+                                ListOfCommentsResponse validateUserOtp =
+                                        new Gson().fromJson(encrpt_data, ListOfCommentsResponse.class);
+                                bindCommentsListFromResponse(validateUserOtp, fetchGen);
+                            } catch (Exception e) {
+                                Logone.w(e, "refreshCommentsListAfterPost onResponse");
+                            }
+                        }
 
-                    Gson gsonObj = new Gson();
-                    ListOfCommentsResponse validateUserOtp = gsonObj.fromJson(encrpt_data, ListOfCommentsResponse.class);
-                    bindCommentsListFromResponse(validateUserOtp);
-                }
-
-                @Override
-                public void onFailure(Call<EncreptionRequest> call, Throwable t) {
-                    hideProgress();
-
-
-                }
-            });
+                        @Override
+                        public void onFailure(Call<EncreptionRequest> call, Throwable t) {
+                            if (call.isCanceled()) {
+                                return;
+                            }
+                            activeCommentListCall = null;
+                            if (releaseSendLock) {
+                                releaseCommentPostInFlight();
+                                setCommentSendUiBusy(false);
+                                if (!isFinishing()) {
+                                    toastCommentSendFailure(null);
+                                }
+                            }
+                        }
+                    });
 
         } catch (Exception e) {
+            activeCommentListCall = null;
+            if (releaseSendLock) {
+                releaseCommentPostInFlight();
+                setCommentSendUiBusy(false);
+            }
+            Logone.w(e, "refreshCommentsListAfterPost");
         }
-
-
     }
 
     public void inlist(int category_id) {
+        if (skip <= 0L
+                && category_id == 0
+                && isShareResolvePending()) {
+            inlistWhenShareResolveReady(category_id, 0);
+            return;
+        }
 
-        list = new ArrayList<>();
+        if (skip <= 0L
+                && category_id == this.category_id
+                && listAllArticlesCall != null
+                && !listAllArticlesCall.isCanceled()) {
+            boolean special = isSpecialFeedMode();
+            long pin = Math.max(resolvePushPostIdForFeed(), SHARE_ID);
+            if (PublicEdgeFeedHelper.isPublicFeedGetInFlight(
+                    getApplicationContext(),
+                    category_id,
+                    0,
+                    pin,
+                    special,
+                    flashNewsModeActive)) {
+                showLog("inlist skip — page-0 public GET in flight cat=" + category_id);
+                return;
+            }
+        }
+        if (skip <= 0L
+                && category_id == this.category_id
+                && !OpenPathCache.isForceFeedNetworkPending()) {
+            boolean specialInlist = isSpecialFeedMode();
+            boolean videoInlist =
+                    SharedPrefsData.getBool(
+                            HomePage.this, Constants.isVideoPostsSelected, Constants.PREF_NAME);
+            if (flashNewsModeActive
+                    && R2FlashFeedHelper.isFetchInFlight(getApplicationContext(), 0)) {
+                showLog("inlist skip — R2 flash page-0 in flight");
+                showFeedPage0PendingUi();
+                return;
+            }
+            if (R2MainFeedHelper.isFetchInFlight(
+                    getApplicationContext(), 0, specialInlist, category_id)) {
+                showLog("inlist skip — R2 page-0 in flight cat=" + category_id);
+                showFeedPage0PendingUi();
+                return;
+            }
+            if (R2MainFeedHelper.canUseR2Feed(
+                            getApplicationContext(),
+                            category_id,
+                            isSearchFeedActive(),
+                            specialInlist,
+                            videoInlist,
+                            flashNewsModeActive)
+                    && isMainPublicEdgePage0SatisfiedFor(category_id, specialInlist)
+                    && !isStickyFeedOpen()
+                    && !isShareResolvePending()) {
+                showLog("inlist skip — R2 page-0 already painted cat=" + category_id);
+                syncFooterTabToFeedMode();
+                return;
+            }
+        }
+
+        clearHomeFeedFlipForRefresh();
+        showFeedPage0PendingUi();
         showLog("inlist called:"+category_id);
         initialCall=false;
         ShowNews_Data_Values(category_id,-1);
@@ -4045,18 +7495,14 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
 
                 if (category_id == 0) {
                     type = "" + String.valueOf(SharedPrefsData.getString(HomePage.this, Constants.Selected_Distric_Name1, Constants.PREF_NAME));
+                } else if (category_id > 0) {
+                    type = resolveCategoryFeedTitle();
                 } else {
                     type = languageModelResponse.getData().getMyFeed().toString();
                 }
                 // Do not steal selection while Daily Updates covers the feed.
                 if (!isDailyUpdatesMode()) {
-                    if (SharedPrefsData.getBool(HomePage.this, Constants.isUnreadPostsSelected, Constants.PREF_NAME)) {
-                        showLog("setSelectedItemId(R.id.navigation_catagiries)");
-                        selectFooterTabWithoutMotion(R.id.navigation_catagiries);
-                    } else {
-                        showLog("setSelectedItemId(R.id.navigation_home)");
-                        selectFooterTabWithoutMotion(R.id.navigation_home);
-                    }
+                    syncFooterTabToFeedMode();
                 }
 
                 showLog("List size:"+list.size());
@@ -4072,18 +7518,24 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
     }
 
     private void ensureFlipperAdapter(int category_id) {
-        if (adapter != null) {
+        if (adapter != null && flipperAdapterCategoryId == category_id) {
             return;
         }
+        final boolean searchOpen = searchSession.isActive();
         if (languageModelResponse == null || languageModelResponse.getData() == null) {
-            return;
-        }
-        if (category_id == 0) {
+            if (!searchOpen) {
+                return;
+            }
+            type = "News";
+        } else if (category_id == 0) {
             type = "" + String.valueOf(SharedPrefsData.getString(HomePage.this, Constants.Selected_Distric_Name1, Constants.PREF_NAME));
+        } else if (category_id > 0) {
+            type = resolveCategoryFeedTitle();
         } else {
             type = languageModelResponse.getData().getMyFeed().toString();
         }
         adapter = new FlipperAdapter(Activity, HomePage.this, type, category_id, getLifecycle());
+        flipperAdapterCategoryId = category_id;
         adapter.setCallback(this);
         if (adScreenArticleOverlay != null) {
             adScreenArticleOverlay.setFeedAdapter(adapter);
@@ -4133,7 +7585,13 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
         requestModel.setActualSkip((long) actual_skip);
         requestModel.setAdvertiserID(allsharedpreference.getAdvertiserId(Allsharedpreference.ADVERTISER_ID));
         requestModel.setDatafrom2g(DATAFROM2G);
-        requestModel.setSpecial_posts(SharedPrefsData.getBool(HomePage.this, Constants.isUnreadPostsSelected, Constants.PREF_NAME));
+        boolean specialMode = isSpecialFeedMode();
+        if (flashNewsModeActive) {
+            specialMode = false;
+        }
+        requestModel.setSpecial_posts(specialMode);
+        requestModel.setVideo_posts(false);
+        requestModel.setPush_posts(flashNewsModeActive);
         requestModel.setScreenHeight(height);
         requestModel.setScreenWidth(width);
         requestModel.setUser_session_id(SharedPrefsData.getString(getApplicationContext(), Constants.USER_SESSION_ID, Constants.PREF_NAME));
@@ -4144,6 +7602,7 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
         // CF GET serves EDGE_FEED_PAGE_SIZE (50). Play-store APKs without edge still use
         // server default limit 8; dev edge soft-fallback must request 50 or FlipView stops ~8.
         requestModel.setLimit(PublicEdgeFeedHelper.EDGE_FEED_PAGE_SIZE);
+        searchSession.augmentListAllArticlesRequest(requestModel);
 
         String jsonString = new com.google.gson.Gson().toJson(requestModel);
         String encrpt_data = null;
@@ -4185,13 +7644,50 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
         paginationSkipInFlight = -1L;
     }
 
-    private void ShowNews_Data_Values(int category_id,int reqPos) {
+    void ShowNews_Data_Values(int category_id,int reqPos) {
         showLog("API CATEGORY ID:" + category_id);
         showLog("API CATEGORY REQPOS:" + reqPos);
+        if (searchSession.shouldBlockFeedRequest(reqPos, skip)) {
+            showLog("ANYNEWS_SEARCH blocked pagination reqPos=" + reqPos + " skip=" + skip);
+            isApiRequested = false;
+            searchSession.onBlockedFeedRequest();
+            return;
+        }
         if (reqPos == 3 && isPaginationInFlightForSkip(skip)) {
             showLog("ShowNews_Data_Values skip — pagination in flight skip=" + skip);
             return;
         }
+
+        boolean specialEarly = isSpecialFeedMode();
+        boolean videoEarly =
+                SharedPrefsData.getBool(
+                        HomePage.this, Constants.isVideoPostsSelected, Constants.PREF_NAME);
+        boolean searchEarly = isSearchFeedActive();
+        if (reqPos != 3
+                && skip <= 0L
+                && !OpenPathCache.isForceFeedNetworkPending()
+                && PublicEdgeFeedHelper.canUsePublicEdge(
+                        searchEarly, specialEarly, videoEarly, flashNewsModeActive, category_id)) {
+            long pinEarly = Math.max(resolvePushPostIdForFeed(), SHARE_ID);
+            if (PublicEdgeFeedHelper.isPublicFeedGetInFlight(
+                    getApplicationContext(),
+                    category_id,
+                    0,
+                    pinEarly,
+                    specialEarly,
+                    flashNewsModeActive)) {
+                showLog(
+                        "ShowNews_Data_Values coalesced — page-0 public GET already in flight");
+                return;
+            }
+            if (isMainPublicEdgePage0SatisfiedFor(category_id, specialEarly)
+                    && !isStickyFeedOpen()) {
+                showLog(
+                        "ShowNews_Data_Values skip — page-0 already painted from public edge");
+                return;
+            }
+        }
+
         // Page-0 / refresh: cancel stale feed. Pagination: never cancel same-skip in flight.
         if (reqPos != 3) {
             cancelListAllArticlesCall();
@@ -4209,32 +7705,612 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
             paginationSkipInFlight = skip;
         }
 
-        boolean special = SharedPrefsData.getBool(
-                HomePage.this, Constants.isUnreadPostsSelected, Constants.PREF_NAME);
-        boolean video = SharedPrefsData.getBool(
-                HomePage.this, Constants.isVideoPostsSelected, Constants.PREF_NAME);
-        boolean search = isSearchFeedActive();
+        boolean special = specialEarly;
+        boolean video = videoEarly;
+        boolean search = searchEarly;
         boolean useEdge =
                 PublicEdgeFeedHelper.canUsePublicEdge(
                         search, special, video, flashNewsModeActive, category_id);
         if (feedCurrentPage > 4) {
             useEdge = false;
         }
+        if (publicFeedListContinuumAfterEdgeMiss && reqPos == 3) {
+            useEdge = false;
+        }
+        if (greetingQuietOriginPage0 && reqPos != 3 && skip <= 0L) {
+            greetingQuietOriginPage0 = false;
+            useEdge = false;
+            showLog("greeting slot refresh — bypass public edge (origin List)");
+        }
 
         if (reqPos != 3) {
             feedSeenPostIds.clear();
             feedCurrentPage = 0;
+            publicFeedListContinuumAfterEdgeMiss = false;
+            stampAdsOnListAfterR2Miss = false;
+            clearMainPublicEdgePage0Satisfied();
         }
 
-        long pinPostId = 0L;
-        try {
-            pinPostId = Math.max((long) TITLE_VALUE, SHARE_ID);
-        } catch (Exception ignored) {
-            pinPostId = SHARE_ID;
-        }
+        final long pinPostId = Math.max(resolvePushPostIdForFeed(), SHARE_ID);
         final long edgePinPostId = skip <= 0L ? pinPostId : 0L;
+        final boolean shareOnlySticky = isShareOnlyStickyOpen();
         final int edgePage =
                 PublicEdgeFeedHelper.clampFeedPage(feedCurrentPage);
+
+        // Flash R2 is one page-0 blob (full Redis cap). Pagination uses public edge / List.
+        final boolean useR2Flash =
+                flashNewsModeActive
+                        && R2FlashFeedHelper.canUse()
+                        && feedCurrentPage == 0
+                        && reqPos != 3;
+        final boolean useR2Feed =
+                R2MainFeedHelper.canUseR2Feed(
+                                getApplicationContext(),
+                                category_id,
+                                search,
+                                special,
+                                video,
+                                flashNewsModeActive)
+                        && feedCurrentPage <= 1
+                        && !shareOnlySticky
+                        && SHARE_ID <= 0L
+                        && !isShareResolvePending();
+        if (useR2Flash || useR2Feed) {
+            useEdge = false;
+        }
+        if (shareOnlySticky && skip <= 0L && reqPos != 3 && feedCurrentPage == 0) {
+            useEdge = false;
+        }
+
+        final long pushStickyId = resolvePushPostIdForFeed();
+        if (pushStickyId > 0L
+                && isPushStickyFeedOpen()
+                && reqPos != 3
+                && skip <= 0L) {
+            resetFeedNativeAdPoolForFeedReload();
+        }
+        final boolean useR2StickyLocalPushOpen =
+                pushStickyId > 0L
+                        && isPushStickyFeedOpen()
+                        && pushOpenLocalFeed
+                        && R2PushOpenHelper.canUseStickyLocalPushOpen(
+                                category_id,
+                                special,
+                                video,
+                                flashNewsModeActive,
+                                pushStickyId,
+                                pushOpenStateId,
+                                pushOpenDistId)
+                        && feedCurrentPage == 0
+                        && reqPos != 3
+                        && skip <= 0L;
+        if (useR2StickyLocalPushOpen) {
+            final long pinForWrap = pushStickyId;
+            final long skipForWrap = skip;
+            final int r2LocalGen = gen;
+            final int r2LocalCat = category_id;
+            final int r2LocalReqPos = feedReqPos;
+            final int geoState = pushOpenStateId;
+            final int geoDist = pushOpenDistId;
+            R2MainFeedHelper.getInstance()
+                    .fetchLocalPageAtGeo(
+                            getApplicationContext(),
+                            0,
+                            geoState,
+                            geoDist,
+                            (localBody, localFailure) -> {
+                                if (isStaleFeedSession(r2LocalGen, false, r2LocalCat)) {
+                                    return;
+                                }
+                                if (localBody != null
+                                        && R2PushOpenHelper.isAcceptableForPin(
+                                                localBody, skipForWrap, pinForWrap)) {
+                                    String r2Url = R2MainFeedHelper.getLastR2FetchUrl();
+                                    if (!TextUtils.isEmpty(r2Url)) {
+                                        EdgeDebugHud.notifyR2FeedGet(
+                                                r2Url,
+                                                R2MainFeedHelper.getLastR2ResponseHeaders());
+                                    }
+                                    EdgeDebugHud.stageFeedSource(
+                                            EdgeDebugHud.buildR2FeedSourceLabel(
+                                                    R2MainFeedHelper.getLastR2CfCacheStatus(),
+                                                    R2MainFeedHelper.getLastR2ResponseHeaders()));
+                                    PublicEdgeFeedHelper.deliverPlainEdgeOnMain(
+                                            getApplicationContext(),
+                                            localBody,
+                                            pinForWrap,
+                                            skipForWrap,
+                                            null,
+                                            enc -> {
+                                                if (isStaleFeedSession(
+                                                        r2LocalGen, false, r2LocalCat)) {
+                                                    return;
+                                                }
+                                                if (enc != null) {
+                                                    if (shouldRecordPushOpenAck(pinForWrap)) {
+                                                        PushOpenAckHelper.enqueueAckForPushTap(
+                                                                getApplicationContext(),
+                                                                pinForWrap,
+                                                                getIntent());
+                                                    }
+                                                    convertListOfArticles(
+                                                            Response.success(enc),
+                                                            r2LocalReqPos);
+                                                } else {
+                                                    enqueueListAllArticlesOrigin(
+                                                            r2LocalCat,
+                                                            r2LocalReqPos,
+                                                            r2LocalGen,
+                                                            true);
+                                                }
+                                            });
+                                    return;
+                                }
+                                showLog(
+                                        "R2 local push miss pin="
+                                                + pinForWrap
+                                                + " geo="
+                                                + geoState
+                                                + "_"
+                                                + geoDist
+                                                + " reason="
+                                                + localFailure
+                                                + " → List_All");
+                                enqueueListAllArticlesOrigin(
+                                        r2LocalCat, r2LocalReqPos, r2LocalGen, false);
+                            });
+            return;
+        }
+
+        final boolean useR2StickyPushOpen =
+                USE_R2_PUSHOPEN_PACK_FOR_PAINT
+                        && pushStickyId > 0L
+                        && isPushStickyFeedOpen()
+                        && R2PushOpenHelper.canUseStickyPushOpen(
+                                category_id,
+                                special,
+                                video,
+                                flashNewsModeActive,
+                                pushStickyId)
+                        && feedCurrentPage == 0
+                        && reqPos != 3
+                        && skip <= 0L;
+        if (useR2StickyPushOpen) {
+            final long pinForWrap = pushStickyId;
+            final long skipForWrap = skip;
+            final int r2StickyGen = gen;
+            final int r2StickyCat = category_id;
+            final int r2StickyReqPos = feedReqPos;
+            R2PushOpenHelper.getInstance()
+                    .fetchPushOpenPage(
+                            getApplicationContext(),
+                            pushStickyId,
+                            (pushBody, pushFailure) -> {
+                                if (isStaleFeedSession(r2StickyGen, false, r2StickyCat)) {
+                                    return;
+                                }
+                                final int pushOpenArticleRows =
+                                        countArticleRowsInPublicEdge(pushBody);
+                                if (pushBody != null
+                                        && R2PushOpenHelper.isAcceptableForPin(
+                                                pushBody, skipForWrap, pinForWrap)
+                                        && pushOpenArticleRows
+                                                >= MIN_ARTICLE_ROWS_FOR_CLIENT_AD_SEATS) {
+                                    String r2Url = R2PushOpenHelper.getLastR2FetchUrl();
+                                    if (!TextUtils.isEmpty(r2Url)) {
+                                        EdgeDebugHud.notifyR2FeedGet(
+                                                r2Url,
+                                                R2PushOpenHelper.getLastR2ResponseHeaders());
+                                    }
+                                    EdgeDebugHud.stageFeedSource(
+                                            EdgeDebugHud.buildR2FeedSourceLabel(
+                                                    R2PushOpenHelper.getLastR2CfCacheStatus(),
+                                                    R2PushOpenHelper.getLastR2ResponseHeaders()));
+                                    PublicEdgeFeedHelper.deliverPlainEdgeOnMain(
+                                            getApplicationContext(),
+                                            pushBody,
+                                            pinForWrap,
+                                            skipForWrap,
+                                            null,
+                                            enc -> {
+                                                if (isStaleFeedSession(
+                                                        r2StickyGen, false, r2StickyCat)) {
+                                                    return;
+                                                }
+                                                if (enc != null) {
+                                                    if (shouldRecordPushOpenAck(pinForWrap)) {
+                                                        PushOpenAckHelper.enqueueAckForPushTap(
+                                                                getApplicationContext(),
+                                                                pinForWrap,
+                                                                getIntent());
+                                                    }
+                                                    convertListOfArticles(
+                                                            Response.success(enc),
+                                                            r2StickyReqPos);
+                                                } else {
+                                                    enqueueListAllArticlesOrigin(
+                                                            r2StickyCat,
+                                                            r2StickyReqPos,
+                                                            r2StickyGen,
+                                                            true);
+                                                }
+                                            });
+                                    return;
+                                }
+                                final String pushOpenFailReason =
+                                        pushBody != null
+                                                        && R2PushOpenHelper.isAcceptableForPin(
+                                                                pushBody,
+                                                                skipForWrap,
+                                                                pinForWrap)
+                                                        && pushOpenArticleRows
+                                                                < MIN_ARTICLE_ROWS_FOR_CLIENT_AD_SEATS
+                                                ? "sparse_pack_articles="
+                                                        + pushOpenArticleRows
+                                                : pushFailure;
+                                showLog(
+                                        "R2 pushopen miss pin="
+                                                + pinForWrap
+                                                + " reason="
+                                                + pushOpenFailReason
+                                                + " → main R2 / List");
+                                if (EdgeDebugHud.isEnabled()) {
+                                    String missUrl =
+                                            R2PushOpenHelper.getLastR2FetchUrl();
+                                    EdgeDebugHud.logAdEvent(
+                                            "R2 pushopen miss pin="
+                                                    + pinForWrap
+                                                    + " reason="
+                                                    + pushOpenFailReason
+                                                    + (TextUtils.isEmpty(missUrl)
+                                                            ? ""
+                                                            : " " + missUrl));
+                                }
+                                R2MainFeedHelper.getInstance()
+                                        .fetchPage(
+                                                getApplicationContext(),
+                                                0,
+                                                false,
+                                                0,
+                                                (mainBody, mainFailure) -> {
+                                                    if (isStaleFeedSession(
+                                                            r2StickyGen, false, r2StickyCat)) {
+                                                        return;
+                                                    }
+                                                    if (mainBody != null
+                                                            && R2MainFeedHelper.isAcceptable(
+                                                                    mainBody, skipForWrap)
+                                                            && R2PushOpenHelper.containsPostId(
+                                                                    mainBody, pinForWrap)) {
+                                                        String r2Url =
+                                                                R2MainFeedHelper
+                                                                        .getLastR2FetchUrl();
+                                                        if (!TextUtils.isEmpty(r2Url)) {
+                                                            EdgeDebugHud.notifyR2FeedGet(
+                                                                    r2Url,
+                                                                    R2MainFeedHelper
+                                                                            .getLastR2ResponseHeaders());
+                                                        }
+                                                        EdgeDebugHud.stageFeedSource(
+                                                                EdgeDebugHud
+                                                                        .buildR2FeedSourceLabel(
+                                                                                R2MainFeedHelper
+                                                                                        .getLastR2CfCacheStatus(),
+                                                                                R2MainFeedHelper
+                                                                                        .getLastR2ResponseHeaders()));
+                                                        PublicEdgeFeedHelper
+                                                                .deliverPlainEdgeOnMain(
+                                                                        getApplicationContext(),
+                                                                        mainBody,
+                                                                        pinForWrap,
+                                                                        skipForWrap,
+                                                                        null,
+                                                                        enc -> {
+                                                                            if (isStaleFeedSession(
+                                                                                    r2StickyGen,
+                                                                                    false,
+                                                                                    r2StickyCat)) {
+                                                                                return;
+                                                                            }
+                                                                            if (enc != null) {
+                                                                                if (shouldRecordPushOpenAck(
+                                                                                        pinForWrap)) {
+                                                                                    PushOpenAckHelper
+                                                                                            .enqueueAckForPushTap(
+                                                                                                    getApplicationContext(),
+                                                                                                    pinForWrap,
+                                                                                                    getIntent());
+                                                                                }
+                                                                                convertListOfArticles(
+                                                                                        Response
+                                                                                                .success(
+                                                                                                        enc),
+                                                                                        r2StickyReqPos);
+                                                                            } else {
+                                                                                enqueueListAllArticlesOrigin(
+                                                                                        r2StickyCat,
+                                                                                        r2StickyReqPos,
+                                                                                        r2StickyGen,
+                                                                                        true);
+                                                                            }
+                                                                        });
+                                                        return;
+                                                    }
+                                                    showLog(
+                                                            "R2 sticky push pin missing on main — List_All push_post_id");
+                                                    enqueueListAllArticlesOrigin(
+                                                            r2StickyCat,
+                                                            r2StickyReqPos,
+                                                            r2StickyGen,
+                                                            false);
+                                                });
+                            });
+            return;
+        }
+
+        final long shareStickyId = shareOnlySticky ? SHARE_ID : 0L;
+        final boolean useR2StickyShareOpen =
+                shareStickyId > 0L
+                        && R2PostHelper.canUseStickyShareOpen(
+                                category_id,
+                                special,
+                                video,
+                                flashNewsModeActive,
+                                shareStickyId)
+                        && feedCurrentPage == 0
+                        && reqPos != 3
+                        && skip <= 0L;
+        if (useR2StickyShareOpen) {
+            final long pinForWrap = shareStickyId;
+            final long skipForWrap = skip;
+            final int r2ShareGen = gen;
+            final int r2ShareCat = category_id;
+            final int r2ShareReqPos = feedReqPos;
+            R2PostHelper.getInstance()
+                    .fetchShareStickyPage(
+                            getApplicationContext(),
+                            shareStickyId,
+                            (shareBody, shareFailure) -> {
+                                if (isStaleFeedSession(r2ShareGen, false, r2ShareCat)) {
+                                    return;
+                                }
+                                if (shareBody != null
+                                        && R2PostHelper.isAcceptableForPin(
+                                                shareBody, skipForWrap, pinForWrap)) {
+                                    String r2Url = R2PostHelper.getLastR2FetchUrl();
+                                    if (!TextUtils.isEmpty(r2Url)) {
+                                        EdgeDebugHud.notifyR2FeedGet(
+                                                r2Url,
+                                                R2PostHelper.getLastR2ResponseHeaders());
+                                    }
+                                    EdgeDebugHud.stageFeedSource(
+                                            EdgeDebugHud.buildR2FeedSourceLabel(
+                                                    R2PostHelper.getLastR2CfCacheStatus(),
+                                                    R2PostHelper.getLastR2ResponseHeaders()));
+                                    PublicEdgeFeedHelper.deliverPlainEdgeOnMain(
+                                            getApplicationContext(),
+                                            shareBody,
+                                            pinForWrap,
+                                            skipForWrap,
+                                            null,
+                                            enc -> {
+                                                if (isStaleFeedSession(
+                                                        r2ShareGen, false, r2ShareCat)) {
+                                                    return;
+                                                }
+                                                if (enc != null) {
+                                                    convertListOfArticles(
+                                                            Response.success(enc), r2ShareReqPos);
+                                                } else {
+                                                    enqueueListAllArticlesOrigin(
+                                                            r2ShareCat,
+                                                            r2ShareReqPos,
+                                                            r2ShareGen,
+                                                            true);
+                                                }
+                                            });
+                                    return;
+                                }
+                                showLog(
+                                        "R2 share API+main miss pin="
+                                                + pinForWrap
+                                                + " reason="
+                                                + shareFailure
+                                                + " → List_All share_post_id");
+                                enqueueListAllArticlesOrigin(
+                                        r2ShareCat, r2ShareReqPos, r2ShareGen, false);
+                            });
+            return;
+        }
+
+        if (useR2Flash) {
+            final long pinForWrap = edgePinPostId;
+            final long skipForWrap = skip;
+            final int r2FlashPage = PublicEdgeFeedHelper.clampFeedPage(feedCurrentPage);
+            final int r2FlashGen = gen;
+            final boolean wantFlashSession = flashNewsModeActive;
+            R2FlashFeedHelper.getInstance()
+                    .fetchPage(
+                            getApplicationContext(),
+                            r2FlashPage,
+                            (body, failure) -> {
+                                if (isStaleFeedSession(
+                                        r2FlashGen, false, category_id, wantFlashSession)) {
+                                    return;
+                                }
+                                if (body != null
+                                        && R2FlashFeedHelper.isAcceptable(body, skipForWrap)) {
+                                    String r2Url = R2FlashFeedHelper.getLastR2FetchUrl();
+                                    if (!TextUtils.isEmpty(r2Url)) {
+                                        EdgeDebugHud.notifyR2FeedGet(
+                                                r2Url,
+                                                R2FlashFeedHelper.getLastR2ResponseHeaders());
+                                    }
+                                    EdgeDebugHud.stageFeedSource(
+                                            EdgeDebugHud.buildR2FeedSourceLabel(
+                                                    R2FlashFeedHelper.getLastR2CfCacheStatus(),
+                                                    R2FlashFeedHelper.getLastR2ResponseHeaders()));
+                                    PublicEdgeFeedHelper.deliverPlainEdgeOnMain(
+                                            getApplicationContext(),
+                                            body,
+                                            pinForWrap,
+                                            skipForWrap,
+                                            skipForWrap > 0L ? feedSeenPostIds : null,
+                                            enc -> {
+                                                if (isStaleFeedSession(
+                                                        r2FlashGen,
+                                                        false,
+                                                        category_id,
+                                                        wantFlashSession)) {
+                                                    return;
+                                                }
+                                                if (enc != null) {
+                                                    convertListOfArticles(
+                                                            Response.success(enc), reqPos);
+                                                } else {
+                                                    enqueueListAllArticlesOrigin(
+                                                            category_id, reqPos, r2FlashGen, true);
+                                                }
+                                            });
+                                    return;
+                                }
+                                showLog(
+                                        "R2 flash miss page="
+                                                + r2FlashPage
+                                                + " reason="
+                                                + failure
+                                                + " → public edge / List");
+                                fetchFlashPublicEdgeOrList(
+                                        category_id,
+                                        reqPos,
+                                        gen,
+                                        skip,
+                                        edgePinPostId,
+                                        special,
+                                        edgePage,
+                                        skipForWrap,
+                                        pinForWrap);
+                            });
+            return;
+        }
+
+        if (useR2Feed) {
+            final long pinForWrap = edgePinPostId;
+            final long skipForWrap = skip;
+            final int r2Page = PublicEdgeFeedHelper.clampFeedPage(feedCurrentPage);
+            final boolean r2Special = special;
+            final int r2CategoryId = category_id;
+            final int r2Gen = gen;
+            if (r2Page > 1) {
+                showLog("R2 feed — beyond page 1 → List_All");
+                enqueueListAllArticlesOrigin(category_id, reqPos, gen, false);
+                return;
+            }
+            if (reqPos != 3) {
+                R2MainFeedHelper.clearPage1Cache();
+            }
+            R2MainFeedHelper.getInstance()
+                    .fetchPage(
+                            getApplicationContext(),
+                            r2Page,
+                            r2Special,
+                            r2CategoryId,
+                            (body, failure) -> {
+                                if (isStaleFeedSession(r2Gen, r2Special, r2CategoryId)) {
+                                    return;
+                                }
+                                if (body != null
+                                        && R2MainFeedHelper.isAcceptable(body, skipForWrap)) {
+                                    if (r2Page == 0 && !r2Special && r2CategoryId <= 0) {
+                                        TypographyFeedSyncHelper.maybeSyncAfterMainPage0(
+                                                getApplicationContext(), body);
+                                    }
+                                    String r2Url = R2MainFeedHelper.getLastR2FetchUrl();
+                                    if (!TextUtils.isEmpty(r2Url)) {
+                                        EdgeDebugHud.notifyR2FeedGet(
+                                                r2Url,
+                                                R2MainFeedHelper.getLastR2ResponseHeaders());
+                                    }
+                                    EdgeDebugHud.stageFeedSource(
+                                            EdgeDebugHud.buildR2FeedSourceLabel(
+                                                    R2MainFeedHelper.getLastR2CfCacheStatus(),
+                                                    R2MainFeedHelper.getLastR2ResponseHeaders()));
+                                    PublicEdgeFeedHelper.deliverPlainEdgeOnMain(
+                                            getApplicationContext(),
+                                            body,
+                                            pinForWrap,
+                                            skipForWrap,
+                                            skipForWrap > 0L ? feedSeenPostIds : null,
+                                            enc -> {
+                                                if (isStaleFeedSession(
+                                                        r2Gen, r2Special, r2CategoryId)) {
+                                                    return;
+                                                }
+                                                if (enc != null) {
+                                                    if (shouldRecordPushOpenAck(pinForWrap)) {
+                                                        PushOpenAckHelper.enqueueAckForPushTap(
+                                                                getApplicationContext(),
+                                                                pinForWrap,
+                                                                getIntent());
+                                                    }
+                                                    convertListOfArticles(
+                                                            Response.success(enc), reqPos);
+                                                } else if (!shouldSkipOriginListForR2Session(
+                                                        r2CategoryId,
+                                                        search,
+                                                        r2Special,
+                                                        video,
+                                                        reqPos,
+                                                        skipForWrap)) {
+                                                    enqueueListAllArticlesOrigin(
+                                                            category_id, reqPos, r2Gen, true);
+                                                } else if (list == null || list.isEmpty()) {
+                                                    clearMainPublicEdgePage0Satisfied();
+                                                    enqueueListAllArticlesOrigin(
+                                                            category_id, reqPos, r2Gen, true);
+                                                } else {
+                                                    isApiRequested = false;
+                                                }
+                                            });
+                                    return;
+                                }
+                                if (shouldSkipOriginListForR2Session(
+                                        r2CategoryId,
+                                        search,
+                                        r2Special,
+                                        video,
+                                        reqPos,
+                                        skipForWrap)) {
+                                    if (list == null || list.isEmpty()) {
+                                        clearMainPublicEdgePage0Satisfied();
+                                        showLog(
+                                                "R2 feed miss — empty deck, List fallback reason="
+                                                        + failure);
+                                        enqueueListAllArticlesOrigin(
+                                                category_id, reqPos, gen, true);
+                                        return;
+                                    }
+                                    showLog(
+                                            "R2 feed miss — skip List (R2 session owns page 0)"
+                                                    + " reason="
+                                                    + failure);
+                                    isApiRequested = false;
+                                    return;
+                                }
+                                showLog(
+                                        "R2 feed miss page="
+                                                + r2Page
+                                                + " cat="
+                                                + r2CategoryId
+                                                + " special="
+                                                + r2Special
+                                                + " reason="
+                                                + failure);
+                                enqueueListAllArticlesOrigin(
+                                        category_id, reqPos, gen, true);
+                            });
+            return;
+        }
 
         if (useEdge) {
             try {
@@ -4267,10 +8343,17 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
                                     && PublicEdgeFeedHelper.isAcceptableEdgeResponse(
                                             body, skip)) {
                                 EdgeDebugHud.notifyPublicFeedResponse(call, response);
+                                EdgeDebugHud.stageFeedSource(
+                                        EdgeDebugHud.buildFeedSourceLabel(
+                                                response, body, false));
                                 String telKind =
                                         flashNewsModeActive
                                                 ? "flash"
-                                                : (special ? "special" : "main");
+                                                : (special
+                                                        ? "special"
+                                                        : (category_id > 0
+                                                                ? "category"
+                                                                : "main"));
                                 PublicEdgeTelemetry.reportFeedResponse(
                                         response,
                                         telKind,
@@ -4297,6 +8380,12 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
                                                 return;
                                             }
                                             if (enc != null) {
+                                                if (shouldRecordPushOpenAck(pinForWrap)) {
+                                                    PushOpenAckHelper.enqueueAckForPushTap(
+                                                            getApplicationContext(),
+                                                            pinForWrap,
+                                                            getIntent());
+                                                }
                                                 convertListOfArticles(
                                                         Response.success(enc), reqPos);
                                             } else {
@@ -4338,6 +8427,21 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
                                     listAllArticlesCall = retry;
                                     return;
                                 }
+                            }
+                            if (shouldDeferListFallbackAfterEdgeMiss(reqPos, skipForWrap)) {
+                                showLog(
+                                        "public edge miss — defer List (feed already painted) reason="
+                                                + edgeReject);
+                                isApiRequested = false;
+                                return;
+                            }
+                            if (shouldSkipSoftListFallbackAfterEdgePage0(
+                                    skipForWrap, reqPos, true)) {
+                                showLog(
+                                        "public edge-only session — skip List POST reason="
+                                                + edgeReject);
+                                isApiRequested = false;
+                                return;
                             }
                             showLog(
                                     "public feed List_All_Articles fallback reqPos="
@@ -4416,6 +8520,21 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
                                                     + ":"
                                                     + String.valueOf(t.getMessage())
                                             : "unknown";
+                            if (shouldDeferListFallbackAfterEdgeMiss(reqPos, skipForWrap)) {
+                                showLog(
+                                        "public edge fail — defer List (feed already painted) reason="
+                                                + failReason);
+                                isApiRequested = false;
+                                return;
+                            }
+                            if (shouldSkipSoftListFallbackAfterEdgePage0(
+                                    skipForWrap, reqPos, true)) {
+                                showLog(
+                                        "public edge-only session — skip List POST reason="
+                                                + failReason);
+                                isApiRequested = false;
+                                return;
+                            }
                             showLog(
                                     "public feed List_All_Articles fallback reqPos="
                                             + reqPos
@@ -4450,6 +8569,23 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
                                     + " page="
                                     + edgePage);
                     listAllArticlesCall = edgeCall;
+                    if (OpenPathCache.isForceFeedNetworkPending()) {
+                        OpenPathCache.clearForceFeedNetwork();
+                    }
+                    return;
+                }
+                if (PublicEdgeFeedHelper.isPublicFeedGetInFlight(
+                        getApplicationContext(),
+                        category_id,
+                        edgePage,
+                        edgePinPostId,
+                        special,
+                        flashNewsModeActive)) {
+                    showLog(
+                            "public edge coalesced — skip List POST cat="
+                                    + category_id
+                                    + " page="
+                                    + edgePage);
                     return;
                 }
             } catch (Exception e) {
@@ -4464,6 +8600,16 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
             }
         }
 
+        if (shouldSkipOriginListForR2Session(
+                category_id, searchEarly, specialEarly, videoEarly, reqPos, skip)) {
+            showLog(
+                    "skip List POST — R2/CDN owns page 0–1 cat="
+                            + category_id
+                            + " reqPos="
+                            + reqPos);
+            isApiRequested = false;
+            return;
+        }
         showLog(
                 "public feed List_All_Articles fallback reqPos="
                         + reqPos
@@ -4475,15 +8621,42 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
         enqueueListAllArticlesOrigin(category_id, reqPos, gen, false);
     }
 
+    private boolean shouldSkipOriginListForR2Session(
+            int category_id,
+            boolean search,
+            boolean special,
+            boolean video,
+            int reqPos,
+            long skipForWrap) {
+        // Profile categories: Play Store uses List only; dev R2 miss must always POST List.
+        if (category_id > 0) {
+            return false;
+        }
+        if (skipForWrap > 0L || reqPos == 3) {
+            return false;
+        }
+        if (isStickyFeedOpen()
+                || OpenPathCache.isForceFeedNetworkPending()
+                || isShareResolvePending()) {
+            return false;
+        }
+        if (!R2MainFeedHelper.canUseR2Feed(
+                getApplicationContext(), category_id, search, special, video, flashNewsModeActive)) {
+            return false;
+        }
+        if (isMainPublicEdgePage0SatisfiedFor(category_id, special)) {
+            return true;
+        }
+        return R2MainFeedHelper.isFetchInFlight(
+                getApplicationContext(), PublicEdgeFeedHelper.clampFeedPage(feedCurrentPage), special, category_id);
+    }
+
     private void annotateIntentionalListOrigin(int category_id) {
         try {
             if (flashNewsModeActive) {
                 EdgeOriginCallWatch.annotateExpectedListOrigin("expected_flash_feed");
             } else {
-                boolean special = SharedPrefsData.getBool(
-                        HomePage.this,
-                        Constants.isUnreadPostsSelected,
-                        Constants.PREF_NAME);
+                boolean special = isSpecialFeedMode();
                 boolean video = SharedPrefsData.getBool(
                         HomePage.this,
                         Constants.isVideoPostsSelected,
@@ -4507,15 +8680,202 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
         }
     }
 
+    /**
+     * CF HIT twins already carry hot:eng counts from the edge builder — avoid a
+     * background {@code List_All_Articles} on every successful edge paint (HUD noise).
+     */
+    private void scheduleEdgeEngagementHydrateFromOrigin() {
+        // no-op — edge JSON already includes hot:eng counts; origin List duplicated open paint.
+    }
+
+    private void mergeOriginEngagementCounts(
+            @Nullable java.util.List<ModelClass.Datum> originRows) {
+        if (originRows == null || originRows.isEmpty() || list == null || list.isEmpty()) {
+            return;
+        }
+        java.util.HashMap<Long, ModelClass.Datum> byPostId = new java.util.HashMap<>();
+        for (ModelClass.Datum o : originRows) {
+            if (o != null && o.getPostId() != null) {
+                byPostId.put(o.getPostId(), o);
+            }
+        }
+        boolean any = false;
+        for (ModelClass.Datum row : list) {
+            if (row == null || row.getPostId() == null) {
+                continue;
+            }
+            ModelClass.Datum origin = byPostId.get(row.getPostId());
+            if (origin == null) {
+                continue;
+            }
+            long sub =
+                    row.getSubPostId() != null && row.getSubPostId() > 0
+                            ? row.getSubPostId()
+                            : 1L;
+            Integer ol = origin.getLikes();
+            Integer oc = origin.getComments();
+            Integer os = origin.getShares();
+            int likes = row.getLikes() != null ? row.getLikes() : 0;
+            int comments = row.getComments() != null ? row.getComments() : 0;
+            int shares = row.getShares() != null ? row.getShares() : 0;
+            int mergedLikes = ol != null ? LocalEngagementStore.displayCount(likes, ol) : likes;
+            int likeStatus = row.getLikeStatus() != null ? row.getLikeStatus() : 0;
+            mergedLikes = LocalEngagementStore.coerceLikeCount(mergedLikes, likeStatus);
+            int mergedComments =
+                    oc != null ? LocalEngagementStore.displayCount(comments, oc) : comments;
+            int mergedShares =
+                    os != null ? LocalEngagementStore.displayCount(shares, os) : shares;
+            if (mergedLikes != likes || mergedComments != comments || mergedShares != shares) {
+                row.setLikes(mergedLikes);
+                row.setComments(mergedComments);
+                row.setShares(mergedShares);
+                LocalEngagementStore.rememberCounts(
+                        getApplicationContext(), row.getPostId(), sub, mergedLikes, mergedShares, mergedComments);
+                any = true;
+            }
+        }
+        if (!any) {
+            return;
+        }
+        LocalEngagementStore.applyToList(getApplicationContext(), list);
+        try {
+            if (mFlipView != null && adapter != null) {
+                int page = mFlipView.getCurrentPage();
+                if (page >= 0 && page < list.size()) {
+                    mFlipView.rebindSettledPage(page);
+                }
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    /** R2 flash miss → CDN {@code /public/flash} then encrypted List ({@code push_posts}). */
+    private void fetchFlashPublicEdgeOrList(
+            int category_id,
+            int reqPos,
+            int gen,
+            long skip,
+            long edgePinPostId,
+            boolean special,
+            int edgePage,
+            long skipForWrap,
+            long pinForWrap) {
+        try {
+            Call<PublicEdgeFeedResponse> edgeCall =
+                    PublicEdgeFeedHelper.enqueuePublicFeedCoalesced(
+                            getApplicationContext(),
+                            category_id,
+                            skip,
+                            edgePinPostId,
+                            special,
+                            true,
+                            edgePage,
+                            new Callback<PublicEdgeFeedResponse>() {
+                                @Override
+                                public void onResponse(
+                                        Call<PublicEdgeFeedResponse> call,
+                                        Response<PublicEdgeFeedResponse> response) {
+                                    if (gen != listAllArticlesGen || isFinishing() || isDestroyed()) {
+                                        return;
+                                    }
+                                    PublicEdgeFeedResponse body =
+                                            response != null ? response.body() : null;
+                                    if (response != null
+                                            && response.isSuccessful()
+                                            && PublicEdgeFeedHelper.isAcceptableEdgeResponse(
+                                                    body, skipForWrap)) {
+                                        EdgeDebugHud.notifyPublicFeedResponse(call, response);
+                                        EdgeDebugHud.stageFeedSource(
+                                                EdgeDebugHud.buildFeedSourceLabel(
+                                                        response, body, false));
+                                        PublicEdgeFeedHelper.deliverPlainEdgeOnMain(
+                                                getApplicationContext(),
+                                                body,
+                                                pinForWrap,
+                                                skipForWrap,
+                                                skipForWrap > 0L ? feedSeenPostIds : null,
+                                                enc -> {
+                                                    if (gen != listAllArticlesGen) {
+                                                        return;
+                                                    }
+                                                    if (enc != null) {
+                                                        convertListOfArticles(
+                                                                Response.success(enc), reqPos);
+                                                    } else {
+                                                        enqueueListAllArticlesOrigin(
+                                                                category_id,
+                                                                reqPos,
+                                                                gen,
+                                                                true);
+                                                    }
+                                                });
+                                        return;
+                                    }
+                                    showLog(
+                                            "flash public edge miss — List_All_Articles fallback");
+                                    enqueueListAllArticlesOrigin(
+                                            category_id, reqPos, gen, true);
+                                }
+
+                                @Override
+                                public void onFailure(
+                                        Call<PublicEdgeFeedResponse> call, Throwable t) {
+                                    if (gen != listAllArticlesGen) {
+                                        return;
+                                    }
+                                    showLog(
+                                            "flash public edge failure — List_All_Articles fallback");
+                                    enqueueListAllArticlesOrigin(
+                                            category_id, reqPos, gen, true);
+                                }
+                            });
+            if (edgeCall != null) {
+                listAllArticlesCall = edgeCall;
+            } else {
+                enqueueListAllArticlesOrigin(category_id, reqPos, gen, true);
+            }
+        } catch (Exception e) {
+            enqueueListAllArticlesOrigin(category_id, reqPos, gen, true);
+        }
+    }
+
     /** Origin POST List_All_Articles (search/special/video/flash + CF soft-fallback). */
     private void enqueueListAllArticlesOrigin(
             int category_id, int reqPos, int gen, boolean fromEdgeFallback) {
+        if (fromEdgeFallback
+                && shouldSkipSoftListFallbackAfterEdgePage0(skip, reqPos, true)) {
+            showLog("enqueue List skipped — edge page-0 already satisfied this session");
+            isApiRequested = false;
+            return;
+        }
+        boolean specialQ = isSpecialFeedMode();
+        boolean videoQ =
+                SharedPrefsData.getBool(
+                        HomePage.this, Constants.isVideoPostsSelected, Constants.PREF_NAME);
+        if (shouldSkipOriginListForR2Session(
+                category_id, isSearchFeedActive(), specialQ, videoQ, reqPos, skip)) {
+            showLog("enqueue List skipped — R2/CDN session (no duplicate origin)");
+            isApiRequested = false;
+            return;
+        }
+        if (fromEdgeFallback && skip <= 0L && reqPos != 3) {
+            publicFeedListContinuumAfterEdgeMiss = true;
+            if (R2MainFeedHelper.isEnabled()) {
+                stampAdsOnListAfterR2Miss = true;
+            }
+        }
         if (!fromEdgeFallback) {
             annotateIntentionalListOrigin(category_id);
         }
         JsonObject otp = Articles_All(category_id);
         APIService apiService = RestApiClient.getClient().create(APIService.class);
-        Call<EncreptionRequest> otp_generation = apiService.List_All_Articles("v3", otp);
+        Call<EncreptionRequest> otp_generation;
+        if (searchSession.useSearchStoriesEndpoint()) {
+            showLog("ANYNEWS_SEARCH enqueue Search_Stories");
+            otp_generation = apiService.Search_Stories("v3", otp);
+        } else {
+            otp_generation = apiService.List_All_Articles("v3", otp);
+        }
         listAllArticlesCall = otp_generation;
         try {
             otp_generation.enqueue(new Callback<EncreptionRequest>() {
@@ -4527,7 +8887,7 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
                     if (call != null && call.isCanceled()) {
                         return;
                     }
-                    EdgeDebugHud.stageFeedSource("Feed: List POST");
+                    EdgeDebugHud.stageFeedSource("Feed: Server · List");
                     convertListOfArticles(response, reqPos);
                 }
 
@@ -4563,6 +8923,132 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
         }
     }
 
+    /**
+     * Article rows in a plain edge / R2 body (no {@code post_type=ad} shells).
+     */
+    private static int countArticleRowsInPublicEdge(
+            @Nullable com.anyNews.anynews.Pojo.PublicEdgeFeedResponse body) {
+        if (body == null) {
+            return 0;
+        }
+        JsonArray data = body.getData();
+        if (data == null || data.size() == 0) {
+            return 0;
+        }
+        int n = 0;
+        for (JsonElement el : data) {
+            if (el == null || !el.isJsonObject()) {
+                continue;
+            }
+            JsonObject obj = el.getAsJsonObject();
+            String pt = null;
+            try {
+                if (obj.has("post_type") && !obj.get("post_type").isJsonNull()) {
+                    pt = obj.get("post_type").getAsString();
+                }
+            } catch (Exception ignored) {
+            }
+            if (pt != null
+                    && ("ad".equalsIgnoreCase(pt)
+                            || "share_app".equalsIgnoreCase(pt)
+                            || "ratings".equalsIgnoreCase(pt))) {
+                continue;
+            }
+            try {
+                if (obj.has("post_id") && !obj.get("post_id").isJsonNull()) {
+                    n++;
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        return n;
+    }
+
+    /** Drop pooled natives / coordinator state when sticky push reloads page-0. */
+    private void resetFeedNativeAdPoolForFeedReload() {
+        try {
+            destroyLoadedNativeAds();
+            AdPreloader.get().clear();
+            NativeAdCacheCoordinator.get().clearAll();
+        } catch (Exception ignored) {
+        }
+        if (nativeGoogleAdArray != null) {
+            nativeGoogleAdArray.clear();
+        }
+        if (nativeFBAdArray != null) {
+            nativeFBAdArray.clear();
+        }
+        synchronized (feedNativeAdSeatsInFlight) {
+            feedNativeAdSeatsInFlight.clear();
+        }
+        synchronized (feedNativeSeatLoadDeferred) {
+            feedNativeSeatLoadDeferred.clear();
+        }
+        synchronized (feedNativePrefetchArmedReqPos) {
+            feedNativePrefetchArmedReqPos.clear();
+        }
+        synchronized (feedNativeAttemptedReqPos) {
+            feedNativeAttemptedReqPos.clear();
+        }
+    }
+
+    private static int countFeedArticleRows(@Nullable java.util.List<ModelClass.Datum> rows) {
+        if (rows == null || rows.isEmpty()) {
+            return 0;
+        }
+        int n = 0;
+        for (ModelClass.Datum d : rows) {
+            if (d == null) {
+                continue;
+            }
+            String pt = d.getPostType();
+            if (pt == null
+                    || "ad".equalsIgnoreCase(pt)
+                    || "share_app".equalsIgnoreCase(pt)
+                    || "ratings".equalsIgnoreCase(pt)) {
+                continue;
+            }
+            if (d.getPostId() != null) {
+                n++;
+            }
+        }
+        return n;
+    }
+
+    /**
+     * R2/plain-edge page-0 must not wipe a richer {@code List_All_Articles} deck
+     * when responses race on Special open.
+     */
+    private boolean shouldRejectEdgePageReplaceTruncatingDeck(
+            @NonNull EncreptionRequest enc, int incomingArticleRows, int listSizeBefore) {
+        if (!enc.isPublicEdgePlainPayload() || !isSpecialFeedActive() || listSizeBefore <= 0) {
+            return false;
+        }
+        int existing = countFeedArticleRows(list);
+        return existing > incomingArticleRows;
+    }
+
+    private void maybeEnqueueSpecialListSupplementAfterSparseR2(int reqPos, int paintedRows) {
+        if (!isSpecialFeedActive() || reqPos == 3 || skip > 0L) {
+            return;
+        }
+        if (paintedRows <= 0 || paintedRows >= SPECIAL_R2_SUPPLEMENT_MIN_ROWS) {
+            return;
+        }
+        if (specialListSupplementFeedGen == listAllArticlesGen) {
+            return;
+        }
+        specialListSupplementFeedGen = listAllArticlesGen;
+        clearMainPublicEdgePage0Satisfied();
+        showLog(
+                "special R2 sparse rows="
+                        + paintedRows
+                        + " — supplement List_All_Articles once gen="
+                        + listAllArticlesGen);
+        annotateIntentionalListOrigin(category_id);
+        enqueueListAllArticlesOrigin(category_id, reqPos, listAllArticlesGen, false);
+    }
+
     private void addUniqueArticles(java.util.List<ModelClass.Datum> newData) {
         if (newData == null) return;
         java.util.HashSet<String> existing = new java.util.HashSet<>();
@@ -4588,10 +9074,47 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
         }
     }
 
-    public void convertListOfArticles(Response<EncreptionRequest> response,int reqPos){
-        if (reqPos != -1) {
-            no_article_message = "Please wait while loading ...";
+    /** List/Splash envelope ad knobs (pagination + origin fallback when R2 skipped). */
+    private void maybePersistFeedAdConfigFromListEnvelope(@Nullable EncreptionRequest enc) {
+        if (enc == null) {
+            return;
         }
+        if (enc.getAd_code() == null
+                && enc.getFeed_ad_every_n() == null
+                && enc.getAd_prefetch_lookahead() == null
+                && enc.getMax_native_ad_loads_in_flight() == null
+                && enc.getAd_impr_flush_every_n() == null
+                && enc.getDestroy_native_ads_after_impression() == null
+                && enc.getUse_second_native_ad_unit() == null
+                && enc.getFeed_native_ad_unit_mode() == null
+                && enc.getFeed_ad_format() == null
+                && enc.getAd_code_secondary() == null) {
+            return;
+        }
+        try {
+            FeedAdConfig.saveFromServer(
+                    getApplicationContext(),
+                    enc.getFeed_ad_every_n(),
+                    enc.getAd_prefetch_lookahead(),
+                    enc.getMax_native_ad_loads_in_flight(),
+                    enc.getAd_impr_flush_every_n(),
+                    enc.getFeed_ad_format(),
+                    enc.getAd_code(),
+                    enc.getDestroy_native_ads_after_impression(),
+                    enc.getUse_second_native_ad_unit(),
+                    enc.getAd_code_secondary(),
+                    enc.getFeed_native_ad_unit_mode());
+            if (enc.getDefault_ad_position() != null) {
+                FeedAdConfig.saveDefaultAdPositionFromServer(
+                        getApplicationContext(), enc.getDefault_ad_position());
+            }
+            FeedAdConfig.warmFromPrefs(getApplicationContext());
+        } catch (Exception ignored) {
+        }
+    }
+
+    public void convertListOfArticles(Response<EncreptionRequest> response,int reqPos){
+        no_article_message = "Please wait while loading ...";
         showLog("reqPos:::::"+reqPos);
         showLog("isFromLocalArticles:::::"+isFromLocalArticles);
         try {
@@ -4606,6 +9129,7 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
                 SharedPrefsData.putBool(getApplicationContext(), Constants.HOME_SCREEN, true, Constants.PREF_NAME);
                 EncreptionRequest encreptionRequest = response.body();
                 encreptionRequest__=encreptionRequest;
+                maybePersistFeedAdConfigFromListEnvelope(encreptionRequest);
                 String encrpt_data =
                         encreptionRequest.isPublicEdgePlainPayload()
                                 ? encreptionRequest.getData()
@@ -4630,11 +9154,38 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
                     }
                     // ads_data / ad_positions: metadata only — AdLoader runs on seat land
                     // or scroll-ahead prefetch (one in-flight).
+                    final boolean pageReplace = reqPos != 3;
                     if (validateUserOtp.getData() != null && validateUserOtp.getData().size() > 0) {
                         final int listSizeBefore = list.size();
+                        final int incomingArticleRows =
+                                countFeedArticleRows(validateUserOtp.getData());
+                        if (pageReplace
+                                && shouldRejectEdgePageReplaceTruncatingDeck(
+                                        encreptionRequest, incomingArticleRows, listSizeBefore)) {
+                            showLog(
+                                    "special: skip R2/edge pageReplace — keeping List deck"
+                                            + " existingArticles="
+                                            + countFeedArticleRows(list)
+                                            + " incoming="
+                                            + incomingArticleRows);
+                            isApiRequested = false;
+                            return;
+                        }
+                        if (pageReplace) {
+                            list.clear();
+                            feedSeenPostIds.clear();
+                            no_article_message = "Please wait while loading ...";
+                        }
                         rememberFeedSeenPostIds(validateUserOtp.getData());
                         addUniqueArticles(validateUserOtp.getData());
                         EdgeDebugHud.flushStagedFeedSource();
+                        if (pageReplace) {
+                            try {
+                                SessionAnalyticsTracker.get()
+                                        .onHomeFeedPage0Painted(getApplicationContext());
+                            } catch (Exception ignored) {
+                            }
+                        }
                         if (reqPos == 3
                                 && list.size() == listSizeBefore
                                 && validateUserOtp.getData().size() > 0) {
@@ -4650,13 +9201,15 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
                         }
                         if (isSpecialFeedActive()) {
                             stripSpecialFeedAdsIfNeeded();
-                        } else if (encreptionRequest.isShow_ads()) {
-                            rebalanceFeedAdsIfNeeded(encreptionRequest);
+                        } else {
+                            ensureClientFeedAdsReady(encreptionRequest, pageReplace);
                         }
                         requestSize = list.size();
                         last_post_id = validateUserOtp.getLastPostId();
                         advanceFeedSkipAfterResponse(validateUserOtp, reqPos);
-                        if (list.get(0).getPostId() != null) {
+                        if (!list.isEmpty()
+                                && list.get(0) != null
+                                && list.get(0).getPostId() != null) {
                             updated_post_id_firebase = list.get(0).getPostId().intValue();
                         }
                         showLog("response body not null:"+isFromLocalArticles);
@@ -4666,6 +9219,13 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
                            ensureFlipperAdapter(category_id);
                        }
                         ensureFlipperAdapter(category_id);
+                        if (adapter == null) {
+                            setStaticData();
+                            ensureFlipperAdapter(category_id);
+                        }
+                        if (searchSession.isActive()) {
+                            searchSession.onFeedResponse(reqPos);
+                        }
                         if (adapter == null) {
                             showLog("adapter null after articles response");
                             return;
@@ -4677,23 +9237,82 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
                         final int flipCountBefore =
                                 mFlipView != null ? mFlipView.getPageCount() : listSizeBefore;
                         final boolean feedGrew = list.size() > listSizeBefore;
-                        adapter.setData(
-                                list,
-                                reqPos == 3 ? true : feedGrew && listSizeBefore > 0);
-                        ActionRowWhatsappConfig.saveFromServer(
-                                this,
-                                encreptionRequest.getAction_row_whatsapp_enabled(),
-                                encreptionRequest.getAction_row_whatsapp_full_enabled(),
-                                encreptionRequest.getAction_row_whatsapp_half_enabled());
-                        if (!isSpecialFeedActive()
-                                && encreptionRequest.isShow_ads()
-                                && shouldRunAdScrollPrefetch()) {
-                            preloadNativeAdsForFeedSlots();
+                        LocalEngagementStore.applyToList(getApplicationContext(), list);
+                        if (pageReplace
+                                && encreptionRequest != null
+                                && encreptionRequest.isPublicEdgePlainPayload()) {
+                            scheduleEdgeEngagementHydrateFromOrigin();
+                            if (skip <= 0L
+                                    && (category_id == 0
+                                            || category_id == -1
+                                            || category_id > 0)) {
+                                if (isSpecialFeedMode()
+                                        && incomingArticleRows > 0
+                                        && incomingArticleRows
+                                                < SPECIAL_R2_SUPPLEMENT_MIN_ROWS) {
+                                    maybeEnqueueSpecialListSupplementAfterSparseR2(
+                                            reqPos, incomingArticleRows);
+                                } else {
+                                    markMainPublicEdgePage0Satisfied(
+                                            category_id, isSpecialFeedMode());
+                                    if (isSpecialFeedMode() && R2MainFeedHelper.isEnabled()) {
+                                        R2MainFeedHelper.preloadPage1(
+                                                getApplicationContext(), true, category_id);
+                                    }
+                                }
+                                if (!isSpecialFeedMode()
+                                        && category_id == 0
+                                        && R2MainFeedHelper.isEnabled()) {
+                                    R2MainFeedHelper.preloadPage1(
+                                            getApplicationContext(), false, 0);
+                                }
+                                if (OpenPathCache.isForceFeedNetworkPending()) {
+                                    OpenPathCache.clearForceFeedNetwork();
+                                }
+                            }
+                        }
+                        final boolean quietGrow =
+                                reqPos == 3 && feedGrew && listSizeBefore > 0;
+                        if (pageReplace && mFlipView != null) {
+                            mFlipView.resetSeatForNewFeed();
+                        }
+                        adapter.setData(list, quietGrow);
+                        // Page-0 / reload: do not leave morning scrap under a CF HIT until flip settles.
+                        if (pageReplace && !quietGrow) {
+                            FlipAdWorkGate.setFlipAnimating(false);
+                            adapter.flushPendingAdapterNotifyIfNeeded();
+                        }
+                        if (pageReplace
+                                && !quietGrow
+                                && !isSearchFeedActive()
+                                && TITLE_VALUE <= 0
+                                && SHARE_ID <= 0L
+                                && ((category_id == 0 && !localFeedFromDailyUpdates)
+                                        || isSpecialFeedActive())) {
+                            try {
+                                ensureGreetingFeedCoordinator().stampAfterSuccessfulPage0();
+                            } catch (Exception ignored) {
+                            }
+                        }
+                        if (pageReplace && isPushStickyFeedOpen()) {
+                            ensureFeedAdsAfterPushOpen(encreptionRequest);
                         }
                         if (reqPos == 3) {
                             clearPaginationInFlight();
                         } else {
                             isApiRequested = false;
+                        }
+                        if (pageReplace
+                                && !quietGrow
+                                && !isSearchFeedActive()
+                                && TITLE_VALUE <= 0
+                                && SHARE_ID <= 0L
+                                && ((category_id == 0 && !localFeedFromDailyUpdates)
+                                        || isSpecialFeedActive())) {
+                            try {
+                                ensureGreetingFeedCoordinator().onAfterPage0Paint();
+                            } catch (Exception ignored) {
+                            }
                         }
                         showLog(
                                 "feed append seat="
@@ -4736,12 +9355,22 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
                         } else {
                             syncFlipViewToFeedIndex(positionx);
                         }
-                        mFlipView.setVisibility(View.VISIBLE);
                         txtNoData.setVisibility(View.GONE);
                         hideHomeFeedLoadingReveal(true);
-                        layout_with_data.setVisibility(View.VISIBLE);
-                        keepDailyUpdatesCovered();
-                        keepCalendarCovered();
+                        if (isDailyUpdatesMode()) {
+                            keepDailyUpdatesCovered();
+                        } else if (isCalendarMode()) {
+                            keepCalendarCovered();
+                        } else if (mFlipView != null) {
+                            mFlipView.setVisibility(View.VISIBLE);
+                            layout_with_data.setVisibility(View.VISIBLE);
+                        }
+                        if (pageReplace && !quietGrow && !isDailyUpdatesMode() && !isCalendarMode()) {
+                            scheduleSettledVideoAutoplayAfterFeedPaint();
+                        }
+                        if (pageReplace && category_id == 0 && !localFeedFromDailyUpdates) {
+                            syncFooterTabToFeedMode();
+                        }
                         if (localFeedFromDailyUpdates) {
                             try {
                                 showLocalFeedChromeThin();
@@ -4780,8 +9409,35 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
 
                     } else {
 
-                        if (validateUserOtp.getData().size() == 0) {
+                        if (validateUserOtp.getData() == null
+                                || validateUserOtp.getData().size() == 0) {
+                            if (searchSession.isActive()
+                                    && searchSession.onEmptyFeedResponse(reqPos)) {
+                                initialCall = true;
+                                return;
+                            }
                             if (list.size() == 0) {
+                                if (pageReplace
+                                        && isStickyFeedOpen()
+                                        && encreptionRequest.isPublicEdgePlainPayload()
+                                        && stickyEdgeEmptyListFallbackGen != listAllArticlesGen) {
+                                    stickyEdgeEmptyListFallbackGen = listAllArticlesGen;
+                                    showLog(
+                                            "sticky pin open — edge empty feed, List fallback gen="
+                                                    + listAllArticlesGen);
+                                    showFeedPage0PendingUi();
+                                    isApiRequested = true;
+                                    enqueueListAllArticlesOrigin(
+                                            category_id, reqPos, listAllArticlesGen, true);
+                                    initialCall = true;
+                                    return;
+                                }
+                                if (pageReplace && isStickyFeedOpen()) {
+                                    showFeedPage0PendingUi();
+                                    initialCall = true;
+                                    showLog("sticky pin open — empty feed, keep skeleton");
+                                    return;
+                                }
                                 mFlipView.setVisibility(View.GONE);
                                 layout_with_data.setVisibility(View.VISIBLE);
                                 hideHomeFeedLoadingReveal(true);
@@ -4794,6 +9450,7 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
                                 try {
                                     if (FeedEndHelper.ensureAtEnd(list, HomePage.this)
                                             && adapter != null) {
+                                        LocalEngagementStore.applyToList(getApplicationContext(), list);
                                         adapter.setData(list);
                                     }
                                 } catch (Exception ignored) {
@@ -4803,6 +9460,11 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
                         }
                     }
                 } else {
+                    if (searchSession.isActive()
+                            && searchSession.onFailedFeedResponse(reqPos)) {
+                        initialCall = true;
+                        return;
+                    }
                     mFlipView.setVisibility(View.GONE);
                     layout_with_data.setVisibility(View.VISIBLE);
                     hideHomeFeedLoadingReveal(true);
@@ -4824,8 +9486,59 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
                 // Footer center = WhatsApp only; reporter create lives on Profile (isFooterShowPlus false).
                 floatingActionButtonHome.setVisibility(View.GONE);
                 applyFooterCenterShare();
-                Boolean pushPermAlert = encreptionRequest.getShow_push_perm_alert();
-                showNotificationAlert(pushPermAlert != null && pushPermAlert);
+                if (encreptionRequest.getPrompt_notifications_on_open() != null) {
+                    SharedPrefsData.putBool(
+                            getApplicationContext(),
+                            Constants.PROMPT_NOTIFICATIONS_ON_OPEN,
+                            Boolean.TRUE.equals(
+                                    encreptionRequest.getPrompt_notifications_on_open()),
+                            Constants.PREF_NAME);
+                }
+                if (encreptionRequest.getNotification_reprompt_enabled() != null) {
+                    SharedPrefsData.putBool(
+                            getApplicationContext(),
+                            Constants.NOTIFICATION_REPROMPT_ENABLED,
+                            Boolean.TRUE.equals(
+                                    encreptionRequest.getNotification_reprompt_enabled()),
+                            Constants.PREF_NAME);
+                }
+                if (encreptionRequest.getNotification_reprompt_wave() != null) {
+                    SharedPrefsData.putInt(
+                            getApplicationContext(),
+                            Constants.NOTIFICATION_REPROMPT_WAVE,
+                            Math.max(
+                                    0,
+                                    encreptionRequest.getNotification_reprompt_wave()),
+                            Constants.PREF_NAME);
+                }
+                if (encreptionRequest.getNotification_reprompt_due() != null) {
+                    boolean serverDue = Boolean.TRUE.equals(
+                            encreptionRequest.getNotification_reprompt_due());
+                    SharedPrefsData.putBool(
+                            getApplicationContext(),
+                            Constants.NOTIFICATION_REPROMPT_DUE,
+                            serverDue,
+                            Constants.PREF_NAME);
+                }
+                boolean feedAskOnOpen = Boolean.TRUE.equals(
+                        encreptionRequest.getPrompt_notifications_on_open());
+                boolean feedCampaignOn = Boolean.TRUE.equals(
+                        encreptionRequest.getNotification_reprompt_enabled());
+                if (!feedAskOnOpen && !feedCampaignOn) {
+                    clearNotificationRepromptDueLocal();
+                } else if (encreptionRequest.getNotification_reprompt_due() != null
+                        && !Boolean.TRUE.equals(
+                                encreptionRequest.getNotification_reprompt_due())) {
+                    clearNotificationRepromptDueLocal();
+                }
+                clearStaleNotificationAskPrefsIfModesOff();
+                boolean duePreferPrefs = isAdminNotificationRepromptDue();
+                if (duePreferPrefs) {
+                    Boolean pushPermAlert = encreptionRequest.getShow_push_perm_alert();
+                    boolean serverCampaignAlert =
+                            pushPermAlert != null && pushPermAlert;
+                    showNotificationAlert(serverCampaignAlert || duePreferPrefs);
+                }
             }else{
                 isDataParsed=true;
                 showLog("response body null");
@@ -4843,15 +9556,60 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
                 applyFooterSlotVisibility();
                 ensureSpecialMenuIconAlwaysVisible();
                 setupSpecialTabBulb();
-                repositionCenterFabForVisibleTabs();
+                syncHomeFooterCenterColumn();
+                scheduleRepositionCenterFabForVisibleTabs(0L);
             } catch (Exception ignored) {
             }
 
         } catch (NullPointerException e) {
             e.printStackTrace();
-
+            hideHomeFeedLoadingReveal(true);
+            if (reqPos == 3) {
+                clearPaginationInFlight();
+            } else {
+                isApiRequested = false;
+            }
         }
 
+    }
+
+    /**
+     * Close comments overlay (toolbar X and system/gesture back). Runs before double-tap-exit
+     * so edge swipe never finishes HomePage while comments are open.
+     */
+    private boolean closeCommentsOverlay() {
+        if (comment_page == null || !comment_page.isShown()) {
+            return false;
+        }
+        comment_page.setVisibility(View.GONE);
+        if (leave_comment_white != null) {
+            leave_comment_white.setText("");
+        }
+        try {
+            InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
+            if (imm != null && leave_comment_white != null) {
+                imm.hideSoftInputFromWindow(leave_comment_white.getWindowToken(), 0);
+            }
+        } catch (Exception ignored) {
+        }
+        return true;
+    }
+
+    /**
+     * Predictive back (Android 13+): route gesture/system back through {@link #handleHomeBackNavigation}.
+     */
+    private void registerHomePredictiveBack() {
+        if (commentsPredictiveBackCallback != null) {
+            return;
+        }
+        commentsPredictiveBackCallback =
+                new OnBackPressedCallback(true) {
+                    @Override
+                    public void handleOnBackPressed() {
+                        handleHomeBackNavigation();
+                    }
+                };
+        getOnBackPressedDispatcher().addCallback(this, commentsPredictiveBackCallback);
     }
 
     @Override
@@ -4861,7 +9619,7 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
 
     /**
      * Thin back stack: comments → local chrome → calendar → Daily Updates →
-     * Special → fullscreen video → double-tap exit. No fat search-exit path.
+     * Special → fragment pop → nested gallery → fullscreen → double-tap home (no prev card).
      */
     private void handleHomeBackNavigation() {
         showLog("isPlayingVideoInFullScreen" + FlipperAdapter.fullscreen);
@@ -4876,12 +9634,8 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
             }
         } catch (Exception ignored) {
         }
-        try {
-            if (comment_page != null && comment_page.isShown()) {
-                comment_page.setVisibility(View.GONE);
-                return;
-            }
-        } catch (Exception ignored) {
+        if (closeCommentsOverlay()) {
+            return;
         }
         if (localFeedFromDailyUpdates
                 || (localFeedChromeRoot != null
@@ -4912,14 +9666,18 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
             getSupportFragmentManager().popBackStack();
             return;
         }
-        if (mBackPressed + 2000 > System.currentTimeMillis()) {
-            Intent setIntent = new Intent(Intent.ACTION_MAIN);
-            setIntent.addCategory(Intent.CATEGORY_HOME);
-            setIntent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            if (getApplicationContext() != null
-                    && getApplicationContext().getPackageName().equals(BuildConfig.APPLICATION_ID)) {
-                startActivity(setIntent);
+        if (mFlipView != null) {
+            try {
+                View page = mFlipView.getCurrentPageView();
+                if (SpecialGalleryFlipHelper.tryConsumeBack(page != null ? page : mFlipView)) {
+                    return;
+                }
+            } catch (Exception e) {
+                android.util.Log.e("MagazineCrash", "onBack nested gallery: " + e.getMessage());
             }
+        }
+        if (isSearchFeedActive()) {
+            exitSearchFeedMode();
             return;
         }
         if (txtNoData != null && txtNoData.getVisibility() == View.VISIBLE) {
@@ -4986,6 +9744,42 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
             }
             return;
         }
+        performHomeExitGesture();
+    }
+
+    /** Article reader (main/special/local/DU feed flip): back exits app — not previous story. */
+    private boolean isMainArticleFlipExitEligible() {
+        if (mFlipView == null || mFlipView.getVisibility() != View.VISIBLE) {
+            return false;
+        }
+        if (comment_page != null && comment_page.isShown()) {
+            return false;
+        }
+        if (FlipperAdapter.fullscreen || isPlayingVideoInFullScreen) {
+            return false;
+        }
+        if (isSearchFeedActive()) {
+            return false;
+        }
+        return list != null && !list.isEmpty();
+    }
+
+    /**
+     * Minimize to launcher on second back within 2s; first back shows tap-to-exit toast
+     * (predictive back, flip over-drag, toolbar).
+     */
+    private void performHomeExitGesture() {
+        if (mBackPressed + 2000 > System.currentTimeMillis()) {
+            // Minimize to launcher — never finish HomePage from gesture / predictive back.
+            Intent setIntent = new Intent(Intent.ACTION_MAIN);
+            setIntent.addCategory(Intent.CATEGORY_HOME);
+            setIntent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            if (getApplicationContext() != null
+                    && getApplicationContext().getPackageName().equals(BuildConfig.APPLICATION_ID)) {
+                startActivity(setIntent);
+            }
+            return;
+        }
         try {
             if (languageModelResponse != null
                     && languageModelResponse.getData() != null
@@ -5025,6 +9819,94 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
     }
 
     @Override
+    public boolean dispatchTouchEvent(MotionEvent ev) {
+        if (ev.getActionMasked() == MotionEvent.ACTION_DOWN) {
+            footerGestureDownItemId = 0;
+            if (bottomNavigationView != null
+                    && isRawTouchInsideView(bottomNavigationView, ev.getRawX(), ev.getRawY())) {
+                footerGestureDownItemId = footerItemIdAt(ev.getRawX(), ev.getRawY());
+            }
+        }
+        try {
+            return super.dispatchTouchEvent(ev);
+        } catch (Exception e) {
+            android.util.Log.e("HomePage", "dispatchTouchEvent: " + e.getMessage());
+            return true;
+        }
+    }
+
+  /** Menu id of the visible footer item under this screen point, or 0. */
+    private int footerItemIdAt(float rawX, float rawY) {
+        try {
+            if (bottomNavigationView == null) {
+                return 0;
+            }
+            View menuChild = bottomNavigationView.getChildAt(0);
+            if (!(menuChild instanceof ViewGroup)) {
+                return 0;
+            }
+            ViewGroup menu = (ViewGroup) menuChild;
+            for (int i = 0; i < menu.getChildCount(); i++) {
+                View child = menu.getChildAt(i);
+                if (!(child instanceof BottomNavigationItemView)
+                        || child.getVisibility() != View.VISIBLE
+                        || !isRawTouchInsideView(child, rawX, rawY)) {
+                    continue;
+                }
+                MenuItem data = ((BottomNavigationItemView) child).getItemData();
+                return data != null ? data.getItemId() : 0;
+            }
+        } catch (Exception ignored) {
+        }
+        return 0;
+    }
+
+    /**
+     * Ignore footer clicks when Material rebinds the touched view to another menu id
+     * between ACTION_DOWN and ACTION_UP (Reload tap mis-delivered as Profile).
+     */
+    private boolean ignoreReboundFooterNavigation(@NonNull MenuItem delivered) {
+        int down = footerGestureDownItemId;
+        if (down == 0 || delivered.getItemId() == down) {
+            return false;
+        }
+        showLog(
+                "footer nav ignored — rebound down="
+                        + down
+                        + " delivered="
+                        + delivered.getItemId());
+        if (bottomNavigationView != null
+                && bottomNavigationView.getSelectedItemId() != down) {
+            if (down == R.id.navigation_home
+                    && ProfileHubConfigHelper.isFooterShowReload(this)) {
+                beginInstantNewsFooterReturn(true);
+            } else if (down == R.id.navigation_catagiries
+                    && ProfileHubConfigHelper.isFooterShowSpecial(this)
+                    && isDeviceOnline()) {
+                performSpecialFeedOpen();
+            }
+        } else if (down == R.id.navigation_catagiries) {
+            selectFooterTabWithoutMotion(R.id.navigation_catagiries);
+        }
+        return true;
+    }
+
+    private static boolean isRawTouchInsideView(@Nullable View v, float rawX, float rawY) {
+        if (v == null || v.getVisibility() != View.VISIBLE) {
+            return false;
+        }
+        int[] loc = new int[2];
+        try {
+            v.getLocationOnScreen(loc);
+        } catch (Exception e) {
+            return false;
+        }
+        return rawX >= loc[0]
+                && rawX <= loc[0] + v.getWidth()
+                && rawY >= loc[1]
+                && rawY <= loc[1] + v.getHeight();
+    }
+
     public boolean onTouchEvent(MotionEvent event) {
 
         switch (event.getAction()) {
@@ -5075,7 +9957,13 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
      * {@link #refreshDetails()} so rapid flip does not cancel the in-flight page.
      */
     private boolean feedHasMorePages() {
-        return !"No articles to read further".equals(no_article_message);
+        if ("No articles to read further".equals(no_article_message)) {
+            return false;
+        }
+        if (FeedEndHelper.hasAtEnd(list)) {
+            return false;
+        }
+        return true;
     }
 
     private void runNearEndFeedPrefetch() {
@@ -5162,7 +10050,7 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
             }
         } catch (Exception ignored) {
         }
-        pauseVideo();
+        pauseVideoLight();
         try {
             if (adapter != null) {
                 adapter.releaseOffscreenAdMediaAfterSettle(position);
@@ -5193,7 +10081,6 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
     public void onFlippedToPage1(FlipView view, int position, long id) {
         showLog("onFlippedToPage1:::");
         try {
-            FlipAdWorkGate.noteFlipInteraction();
             FlipAdWorkGate.setFlipAnimating(false);
             flushDeferredAdapterRefresh();
         } catch (Exception ignored) {
@@ -5206,7 +10093,7 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
         currentView=view;
         initialCall=true;
         positionx = position;
-        post_type=list.get(position).getPostType();
+        post_type = list.get(position).getPostType();
 
         updateHomePageNavigationForSeat();
         try {
@@ -5221,7 +10108,10 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
             ppi = 1;
         }
         clearWindowSecureFlagIfNeeded();
-        if(post_type.equalsIgnoreCase("image_gallery")){
+        if (post_type != null
+                && post_type.equalsIgnoreCase("image_gallery")
+                && adapter != null
+                && mFlipView != null) {
             adapter.closeGalleryShareLayout(mFlipView.getChildAt(ppi));
         }
         refreshDetails();
@@ -5278,52 +10168,59 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
 //        }else{
 //            pauseVideo();
 //        }
-        pauseVideo();
-
-
 
         //loading Ad (flip-safe defer — no full native pool rewrite)
         if (!isSpecialFeedActive()
+                && list.get(positionx).getPostType() != null
                 && list.get(positionx).getPostType().equalsIgnoreCase("ad")) {
             final ModelClass.Datum adSeat = list.get(positionx);
             ensureAdSeatReqPositionOnDatum(positionx, adSeat);
             final int seatPos = resolveFeedAdSeatReqPosition(positionx, adSeat);
             final String seatCode =
-                    !TextUtils.isEmpty(adSeat.getAd_code())
-                            ? adSeat.getAd_code()
-                            : (!TextUtils.isEmpty(adSeat.getNext_req_ad_code())
-                                    ? adSeat.getNext_req_ad_code()
-                                    : FeedAdConfig.getUnitId(this));
+                    FeedAdConfig.resolveLoadUnitId(
+                            this,
+                            !TextUtils.isEmpty(adSeat.getAd_code())
+                                    ? adSeat.getAd_code()
+                                    : adSeat.getNext_req_ad_code());
             final String seatType =
                     !TextUtils.isEmpty(adSeat.getAd_type()) ? adSeat.getAd_type() : "google";
-            flipAdLog("ad seat reached listIndex=" + positionx + " reqPos=" + seatPos
+            showLog("ad seat reached listIndex=" + positionx + " reqPos=" + seatPos
                     + " type=" + seatType + " unit=" + seatCode);
+            clearFeedNativePrefetchArm(seatPos);
+            final String coordType =
+                    seatType != null ? seatType : "google";
+            boolean sdkInFlight =
+                    isFeedNativeSeatRequestInFlight(seatPos)
+                            || NativeAdCacheCoordinator.get().isInFlight(
+                                    coordType, seatCode, seatPos);
+            if (!sdkInFlight) {
+                try {
+                    NativeAdCacheCoordinator.get().allowSettleRetry(
+                            coordType, seatCode, seatPos);
+                } catch (Exception ignored) {
+                }
+            }
             if (isFeedAdSeatPoolReady(seatType, seatPos)) {
-                flipAdLog("ad seat pool ready — skip settle loadAds reqPos=" + seatPos);
+                showLog("ad seat pool ready — skip settle loadAds reqPos=" + seatPos);
+                rebindAdsScreenAfterNativeLoad(seatPos);
+                scheduleAdSeatStayRefresh();
+            } else if (sdkInFlight) {
+                showLog("ad seat load in-flight — skip settle loadAds reqPos=" + seatPos);
+                rebindAdsScreenAfterNativeLoad(seatPos);
                 scheduleAdSeatStayRefresh();
             } else {
-                Runnable adLoad = () -> loadAds(seatCode, seatPos, seatType);
-                if (!shouldDeferAdWork()) {
-                    adLoad.run();
-                } else {
-                    long wait = Math.max(80L, FlipAdWorkGate.millisUntilAdWorkSafe() + 40L);
-                    flipAdLog("ad seat load deferred retryInMs=" + wait);
-                    new Handler(Looper.getMainLooper()).postDelayed(adLoad, wait);
-                }
+                loadAds(seatCode, seatPos, seatType);
                 scheduleAdSeatStayRefresh();
             }
         } else {
             cancelAdSeatStayRefresh();
         }
         try {
-            if (!isSpecialFeedActive()
-                    && encreptionRequest__ != null
-                    && encreptionRequest__.isShow_ads()
-                    && shouldRunAdScrollPrefetch()
-                    && list.get(position).getPostType() != null
-                    && !list.get(position).getPostType().equalsIgnoreCase("ad")) {
-                preloadNativeAdsForFeedSlots();
-            }
+            maybePrefetchNativeAdsForFeedSlots();
+        } catch (Exception ignored) {
+        }
+        try {
+            FlipAdWorkGate.noteFlipInteraction();
         } catch (Exception ignored) {
         }
         showLog("CHECK POINT ONFLIPPEDTOPAGE 7");
@@ -5357,6 +10254,14 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
 //        }
         try {
             applyFooterCenterShare();
+        } catch (Exception ignored) {
+        }
+        try {
+            scheduleSettledVideoAutoplay(position);
+        } catch (Exception ignored) {
+        }
+        try {
+            scheduleFlipVideoTeardownAfterSettle();
         } catch (Exception ignored) {
         }
 
@@ -5407,6 +10312,7 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
             lbm.unregisterReceiver(SURVEY_STATUS);
             lbm.unregisterReceiver(SURVEY_POLL);
             lbm.unregisterReceiver(CURRENT_LOCATION);
+            lbm.unregisterReceiver(TYPOGRAPHY_APPLIED_RECEIVER);
             if (receiver != null) {
                 unregisterReceiver(receiver);
                 receiver = null;
@@ -5419,11 +10325,18 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
                 flipSettleHandler.removeCallbacks(flipSettleRunnable);
                 flipSettleRunnable = null;
             }
+            if (flipVideoTeardownRunnable != null) {
+                flipSettleHandler.removeCallbacks(flipVideoTeardownRunnable);
+                flipVideoTeardownRunnable = null;
+            }
+            cancelVideoAutoplayStart();
             if (feedPrefetchRunnable != null) {
                 feedPaginationHandler.removeCallbacks(feedPrefetchRunnable);
                 feedPrefetchRunnable = null;
             }
             destroyLoadedNativeAds();
+            AdPreloader.get().clear();
+            NativeAdCacheCoordinator.get().clearAll();
         } catch (Exception ignored) {
         }
         showLog("isUnreadPostsSelected set to false #4");
@@ -5469,6 +10382,10 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
         super.onResume();
         homeLifecycleResumed = true;
         try {
+            ensureGreetingFeedCoordinator().onHomeResumed();
+        } catch (Exception ignored) {
+        }
+        try {
             applyFooterCenterShare();
         } catch (Exception ignored) {
         }
@@ -5505,23 +10422,41 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
                     //audio.setStreamVolume(AudioManager.STREAM_MUSIC, seventyVolume, 0);
                 }
             }
-            try{
+            try {
                 showLog("onResume");
-                if(list!=null && list.size()>0 && list.get(positionx).getPostType()!=null && list.get(positionx).getPostType().equalsIgnoreCase("normal_video")){
-                    showLog("onResume"+"normal_video");
-                    if(list.get(positionx).getMediaType().equalsIgnoreCase("3")){
-                       // adapter.showNormalVideo(currentView,positionx);
-                        showLog("onResume "+" normal_vide 1");
-                    }
+                if (adapter != null
+                        && mFlipView != null
+                        && list != null
+                        && positionx >= 0
+                        && positionx < list.size()) {
+                    scheduleSettledVideoAutoplay(positionx);
                 }
-
-            }catch (Exception e){
+            } catch (Exception e) {
                 e.printStackTrace();
             }
 
         } catch (Exception e) {
             e.printStackTrace();
 
+        }
+        try {
+            if (notificationSoftAllowSettledThisOpen) {
+                askOnOpenHandledThisResume = true;
+                expectNotifSettingsOrPermReturn = false;
+                if (isSystemNotificationsEnabledSafe() && hasPostNotificationsPermission()) {
+                    ensureNotificationPrefAlignedWithSystem(true);
+                    notificationSoftAllowSettledThisOpen = false;
+                }
+            } else {
+                expectNotifSettingsOrPermReturn = false;
+                askOnOpenHandledThisResume = false;
+                maybeRequestInstallAndRepromptPermissions();
+            }
+        } catch (Exception ignored) {
+        }
+        try {
+            scheduleFeedAdWarmAfterVisible();
+        } catch (Exception ignored) {
         }
     }
 
@@ -5651,6 +10586,12 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
     @Override
     public void onPause() {
         homeLifecycleResumed = false;
+        try {
+            if (greetingFeedCoordinator != null) {
+                greetingFeedCoordinator.onHomePaused();
+            }
+        } catch (Exception ignored) {
+        }
         cancelAdSeatStayRefresh();
         try {
             PostDwellTracker.get().onPaused(getApplicationContext());
@@ -5733,11 +10674,56 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
 
     private Context context;
     //botoom menu
+    private final BottomNavigationView.OnNavigationItemReselectedListener
+            mOnNavigationItemReselectedListener =
+            item -> {
+                if (suppressBottomNavCallbacks) {
+                    return;
+                }
+                if (ignoreReboundFooterNavigation(item)) {
+                    return;
+                }
+                if (item.getItemId() == R.id.navigation_home) {
+                    if (initialCall) {
+                        beginInstantNewsFooterReturn(true);
+                    }
+                } else if (item.getItemId() == R.id.navigation_catagiries) {
+                    performSpecialFeedOpen();
+                }
+            };
+
     private BottomNavigationView.OnNavigationItemSelectedListener mOnNavigationItemSelectedListener
             = new BottomNavigationView.OnNavigationItemSelectedListener() {
 
         @Override
         public boolean onNavigationItemSelected(@NonNull MenuItem item) {
+            if (suppressBottomNavCallbacks) {
+                return true;
+            }
+            if (ignoreReboundFooterNavigation(item)) {
+                return false;
+            }
+            final int tabId = item.getItemId();
+            if (tabId == R.id.navigation_home
+                    || tabId == R.id.navigation_catagiries
+                    || tabId == R.id.navigation_status
+                    || tabId == R.id.navigation_profile) {
+                long now = android.os.SystemClock.uptimeMillis();
+                if (now - lastFooterNavHandledMs < FOOTER_NAV_DEBOUNCE_MS
+                        && bottomNavigationView != null
+                        && bottomNavigationView.getSelectedItemId() != tabId) {
+                    suppressBottomNavCallbacks = true;
+                    try {
+                        bottomNavigationView.setSelectedItemId(
+                                bottomNavigationView.getSelectedItemId());
+                    } catch (Exception ignored) {
+                    } finally {
+                        suppressBottomNavCallbacks = false;
+                    }
+                    return false;
+                }
+                lastFooterNavHandledMs = now;
+            }
             switch (item.getItemId()) {
                 // ... implement code here
                 case R.id.navigation_home:
@@ -5761,6 +10747,14 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
                     showLog("isUnreadPostsSelected set to false #1");
                     writeButtonClick("User", type_firebase_button, current_time_firebase, draft_id_firebase, device_id_firebase, button_name_post);
                     showLog("showReporterLogin:"+showReporterLogin);
+                    if (isMagazineShareFooterShowing()) {
+                        return false;
+                    }
+                    if (imageVIewShareWhatsapp != null
+                            && imageVIewShareWhatsapp.getVisibility() == View.VISIBLE) {
+                        onFooterCenterWhatsappClicked();
+                        return false;
+                    }
                     if (!showReporterLogin) {
                         onFooterCenterShareTapped();
                     } else {
@@ -5847,6 +10841,17 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
                     return true;
                 case R.id.navigation_profile:
                     if (suppressBottomNavCallbacks) {
+                        return false;
+                    }
+                    if (footerGestureDownItemId != 0
+                            && footerGestureDownItemId != R.id.navigation_profile) {
+                        showLog(
+                                "navigation_profile ignored — down item="
+                                        + footerGestureDownItemId);
+                        if (footerGestureDownItemId == R.id.navigation_home
+                                && ProfileHubConfigHelper.isFooterShowReload(HomePage.this)) {
+                            beginInstantNewsFooterReturn(true);
+                        }
                         return false;
                     }
                     showLog("isUnreadPostsSelected set to false #3");
@@ -6672,12 +11677,16 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
 
 
     }
-    public void showProgress(){
-        layoutCommentProgressbar.setVisibility(View.VISIBLE);
-
+    public void showProgress() {
+        if (layoutCommentProgressbar != null) {
+            layoutCommentProgressbar.setVisibility(View.VISIBLE);
+        }
     }
-    public void hideProgress(){
-        layoutCommentProgressbar.setVisibility(View.GONE);
+
+    public void hideProgress() {
+        if (layoutCommentProgressbar != null) {
+            layoutCommentProgressbar.setVisibility(View.GONE);
+        }
     }
 
     private void BundleDataToGcmPush(int pos) {
@@ -6879,6 +11888,98 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
     // touch flip hot path (onFlippedToPage*, convert bind loop, fat settle).
     // -------------------------------------------------------------------------
 
+    private GreetingFeedCoordinator ensureGreetingFeedCoordinator() {
+        if (greetingFeedCoordinator == null) {
+            greetingFeedCoordinator =
+                    new GreetingFeedCoordinator(
+                            new GreetingFeedCoordinator.Host() {
+                                @Override
+                                public boolean isLifecycleResumed() {
+                                    return homeLifecycleResumed;
+                                }
+
+                                @Override
+                                public boolean isActivityFinishing() {
+                                    return isFinishing() || isDestroyed();
+                                }
+
+                                @Override
+                                public boolean isOnline() {
+                                    return isDeviceOnline();
+                                }
+
+                                @Override
+                                public boolean isGreetingRefreshBlocked() {
+                                    boolean video =
+                                            SharedPrefsData.getBool(
+                                                    HomePage.this,
+                                                    Constants.isVideoPostsSelected,
+                                                    Constants.PREF_NAME);
+                                    return video
+                                            || flashNewsModeActive
+                                            || isCalendarMode()
+                                            || isDailyUpdatesMode()
+                                            || isSearchFeedActive()
+                                            || (category_id == -1 && !isSpecialFeedActive())
+                                            || localFeedFromDailyUpdates;
+                                }
+
+                                @Override
+                                public boolean isStickyFeedOpen() {
+                                    return HomePage.this.isStickyFeedOpen();
+                                }
+
+                                @Override
+                                @Nullable
+                                public java.util.List<ModelClass.Datum> getFeedList() {
+                                    return list;
+                                }
+
+                                @Override
+                                @Nullable
+                                public com.anyNews.anynews.flipview.FlipView getFlipView() {
+                                    return mFlipView;
+                                }
+
+                                @Override
+                                public boolean isFeedRequestInFlight() {
+                                    return isApiRequested;
+                                }
+
+                                @Override
+                                public boolean isUserFlipping() {
+                                    try {
+                                        return mFlipView != null && mFlipView.isUserDrivingFlip();
+                                    } catch (Exception ignored) {
+                                        return false;
+                                    }
+                                }
+
+                                @Override
+                                public void triggerQuietPage0Refresh() {
+                                    try {
+                                        greetingQuietOriginPage0 = true;
+                                        OpenPathCache.clearFeed(HomePage.this);
+                                        OpenPathCache.forceNextFeedNetwork(HomePage.this);
+                                        last_post_id = 0;
+                                        skip = 0;
+                                        actual_skip = 0;
+                                        isApiRequested = true;
+                                        ShowNews_Data_Values(category_id, 0);
+                                    } catch (Exception e) {
+                                        isApiRequested = false;
+                                    }
+                                }
+
+                                @Override
+                                public void logDebug(String msg) {
+                                    showLog(msg);
+                                }
+                            });
+        }
+        return greetingFeedCoordinator;
+    }
+
     private boolean isDeviceOnline() {
         try {
             ConnectivityManager connectivity =
@@ -6904,7 +12005,7 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
                     .putString(
                             Constants.DAILY_UPDATES_RESTORE_AT,
                             open ? String.valueOf(System.currentTimeMillis()) : "0")
-                    .commit();
+                    .apply();
         } catch (Exception ignored) {
         }
     }
@@ -6931,6 +12032,11 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
             return;
         }
         try {
+            hideLocalFeedChromeThin();
+            hideHomeFeedLoadingReveal(true);
+            if (layout_with_out_data != null) {
+                layout_with_out_data.setVisibility(View.GONE);
+            }
             if (layout_with_data != null) {
                 layout_with_data.setVisibility(View.GONE);
             }
@@ -6942,6 +12048,7 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
             }
             homeDailyUpdatesHost.setVisibility(View.VISIBLE);
             homeDailyUpdatesHost.bringToFront();
+            hideFooterCenterShareOverlays();
         } catch (Exception ignored) {
         }
     }
@@ -7012,17 +12119,23 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
         } catch (Exception ignored) {
         }
         dailyUpdatesModeActive = true;
+        hideLocalFeedChromeThin();
+        armSnapFooterMotion();
         persistDailyUpdatesDestination(true);
-        SharedPrefsData.putBool(HomePage.this, Constants.isUnreadPostsSelected, false, Constants.PREF_NAME);
-        try {
-            applyFooterCenterShare();
-        } catch (Exception ignored) {
-        }
+        setFeedModeFlags(false, false);
         try {
             enforceExclusiveFooterSelection(R.id.navigation_status);
         } catch (Exception ignored) {
         }
         try {
+            applyFooterCenterShare();
+        } catch (Exception ignored) {
+        }
+        try {
+            hideHomeFeedLoadingReveal(true);
+            if (layout_with_out_data != null) {
+                layout_with_out_data.setVisibility(View.GONE);
+            }
             if (mFlipView != null) {
                 mFlipView.setVisibility(View.GONE);
             }
@@ -7051,14 +12164,17 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
                     if (isFinishing() || isDestroyed() || !isDailyUpdatesMode()) {
                         return;
                     }
+                    boolean alreadyAttached = dailyUpdatesController != null;
                     ensureDailyUpdatesController();
-                    if (dailyUpdatesController != null) {
+                    // Fresh attach runs full bind in ctor — skip resume (duplicate GET).
+                    if (alreadyAttached && dailyUpdatesController != null) {
                         dailyUpdatesController.onHostResume();
                     }
                 });
             } else {
+                boolean alreadyAttached = dailyUpdatesController != null;
                 ensureDailyUpdatesController();
-                if (dailyUpdatesController != null) {
+                if (alreadyAttached && dailyUpdatesController != null) {
                     dailyUpdatesController.onHostResume();
                 }
             }
@@ -7070,10 +12186,54 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
             homeDailyUpdatesHost.post(this::keepDailyUpdatesCovered);
             homeDailyUpdatesHost.postDelayed(this::keepDailyUpdatesCovered, 250L);
         }
+        try {
+            suspendFooterMenuUpdates();
+        } catch (Exception ignored) {
+        }
+        scheduleRestoreFooterMotion();
+    }
+
+    private boolean isStaleFeedSession(int gen, boolean wantSpecial, int wantCategoryId) {
+        return isStaleFeedSession(gen, wantSpecial, wantCategoryId, flashNewsModeActive);
+    }
+
+    private boolean isStaleFeedSession(
+            int gen, boolean wantSpecial, int wantCategoryId, boolean wantFlash) {
+        if (gen != listAllArticlesGen || isFinishing() || isDestroyed()) {
+            return true;
+        }
+        return isSpecialFeedMode() != wantSpecial
+                || category_id != wantCategoryId
+                || flashNewsModeActive != wantFlash;
+    }
+
+    /**
+     * Local / district feed must never reuse Special tab R2 or {@code special_posts} origin.
+     */
+    private void beginLocalDistrictFeedOpen(boolean fromDailyUpdatesThinChrome) {
+        setFeedModeFlags(false, false);
+        flashNewsModeActive = false;
+        localFeedFromDailyUpdates = fromDailyUpdatesThinChrome;
+        try {
+            selectFooterTabWithoutMotion(R.id.navigation_home);
+        } catch (Exception ignored) {
+        }
+        resetFeedCursorsForSoftOpen();
     }
 
     private void resetFeedCursorsForSoftOpen() {
         try {
+            listAllArticlesGen++;
+            R2MainFeedHelper.cancelInflightFetches();
+            R2PushOpenHelper.cancelInflightFetches();
+            R2PostHelper.cancelInflightFetches();
+            clearPaginationInFlight();
+            if (feedPrefetchRunnable != null) {
+                feedPaginationHandler.removeCallbacks(feedPrefetchRunnable);
+                feedPrefetchRunnable = null;
+            }
+            publicFeedListContinuumAfterEdgeMiss = false;
+            stampAdsOnListAfterR2Miss = false;
             destroyLoadedNativeAds();
             if (nativeGoogleAdArray != null) {
                 nativeGoogleAdArray.clear();
@@ -7096,8 +12256,12 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
             ppi = 0;
             requestSize = 0;
             feedCurrentPage = 0;
+            clearMainPublicEdgePage0Satisfied();
+            specialListSupplementFeedGen = -1;
+            R2MainFeedHelper.clearPage1Cache();
             isApiRequested = false;
             isDataParsed = true;
+            no_article_message = "Please wait while loading ...";
             isFromLocalArticles = false;
             category_id = 0;
             nativeGoogleAdList = new ArrayList<>();
@@ -7112,12 +12276,167 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
         }
     }
 
+    /** Align footer highlight with {@link #isSpecialFeedMode()} (not prefs alone). */
+    private void syncFooterTabToFeedMode() {
+        if (bottomNavigationView == null
+                || isDailyUpdatesMode()
+                || isCalendarMode()
+                || localFeedFromDailyUpdates) {
+            return;
+        }
+        boolean specialMode = isSpecialFeedMode();
+        int want =
+                specialMode ? R.id.navigation_catagiries : R.id.navigation_home;
+        showLog(
+                "syncFooterTabToFeedMode want="
+                        + want
+                        + " specialMode="
+                        + specialMode);
+        selectFooterTabWithoutMotion(want);
+    }
+
+    /**
+     * Over-drag at the first card: reload page 0 without leaving the current feed
+     * mode (Special tab, local district, Flash, profile category, or main).
+     */
+    private void reloadCurrentFeedFromPullToRefresh() {
+        if (isFinishing() || isDestroyed() || isSearchFeedActive()) {
+            return;
+        }
+        try {
+            OpenPathCache.forceNextFeedNetwork(this);
+        } catch (Exception ignored) {
+        }
+        listAllArticlesGen++;
+        try {
+            R2MainFeedHelper.cancelInflightFetches();
+            R2PushOpenHelper.cancelInflightFetches();
+            R2PostHelper.cancelInflightFetches();
+            if (flashNewsModeActive) {
+                R2FlashFeedHelper.cancelInflightFetches();
+            }
+        } catch (Exception ignored) {
+        }
+        cancelListAllArticlesCall();
+        clearPaginationInFlight();
+        last_post_id = 0;
+        skip = 0;
+        actual_skip = 0;
+        positionx = 0;
+        ppi = 0;
+        feedCurrentPage = 0;
+        clearMainPublicEdgePage0Satisfied();
+        isApiRequested = false;
+        no_article_message = "Please wait while loading ...";
+        if (isSpecialFeedMode()) {
+            explicitSpecialOpen = true;
+            specialFeedModeActive = true;
+            setFeedModeFlags(true, false);
+        }
+        try {
+            syncFooterTabToFeedMode();
+        } catch (Exception ignored) {
+        }
+        try {
+            if (mFlipView != null) {
+                mFlipView.setVisibility(View.VISIBLE);
+            }
+            if (comment_page != null) {
+                comment_page.setVisibility(View.GONE);
+            }
+            if (post_news_scrren != null) {
+                post_news_scrren.setVisibility(View.GONE);
+            }
+        } catch (Exception ignored) {
+        }
+        inlist(category_id);
+    }
+
+    /**
+     * Footer News / Reload, pull-to-reload at page 0: exit Special in-memory +
+     * prefs, cancel stale R2, and fetch only {@code main/lang/&lt;id&gt;/page/0.json}.
+     */
+    private void reloadHomeFeedFromNewsTabRefresh() {
+        if (isFinishing() || isDestroyed()) {
+            return;
+        }
+        if (isSearchFeedActive()) {
+            return;
+        }
+        hideLocalFeedChromeThin();
+        flashNewsModeActive = false;
+        localFeedFromDailyUpdates = false;
+        explicitSpecialOpen = false;
+        specialFeedModeActive = false;
+        showLog("reloadHomeFeedFromNewsTabRefresh — force main page-0");
+        setFeedModeFlags(false, false);
+        isFromLocalArticles = false;
+        category_id = 0;
+        resetFeedCursorsForSoftOpen();
+        try {
+            OpenPathCache.clearFeed(this);
+            OpenPathCache.forceNextFeedNetwork(this);
+        } catch (Exception ignored) {
+        }
+        try {
+            selectFooterTabWithoutMotion(R.id.navigation_home);
+        } catch (Exception ignored) {
+        }
+        syncFooterTabToFeedMode();
+        try {
+            if (mFlipView != null) {
+                mFlipView.setVisibility(View.VISIBLE);
+            }
+            if (comment_page != null) {
+                comment_page.setVisibility(View.GONE);
+            }
+            if (post_news_scrren != null) {
+                post_news_scrren.setVisibility(View.GONE);
+            }
+        } catch (Exception ignored) {
+        }
+        clearHomeFeedFlipForRefresh();
+        showHomeFeedLoadingReveal();
+        if (layout_with_data != null) {
+            layout_with_data.setVisibility(View.GONE);
+        }
+        if (mFlipView != null) {
+            mFlipView.setVisibility(View.GONE);
+        }
+        inlist(0);
+    }
+
+    /**
+     * Page-0 reload (pin / News / Special): skeleton over an empty FlipView — never a blank card.
+     */
+    private void showFeedPage0PendingUi() {
+        try {
+            if (txtNoData != null) {
+                txtNoData.setVisibility(View.GONE);
+            }
+            if (post_news_scrren != null) {
+                post_news_scrren.setVisibility(View.GONE);
+            }
+            showHomeFeedLoadingReveal();
+            if (layout_with_data != null) {
+                layout_with_data.setVisibility(View.GONE);
+            }
+            if (mFlipView != null) {
+                mFlipView.setVisibility(View.GONE);
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
     /**
      * Article skeleton + L→R shimmer while first-page feed is pending.
      * Lightweight: one ObjectAnimator loop inside {@link HomeFeedRevealView}; no settle/prefetch.
      */
     private void showHomeFeedLoadingReveal() {
         try {
+            if (txtNoData != null) {
+                txtNoData.setVisibility(View.GONE);
+            }
             if (layout_with_out_data != null) {
                 layout_with_out_data.setVisibility(View.VISIBLE);
                 layout_with_out_data.setClickable(true);
@@ -7127,6 +12446,48 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
                 homeFeedReveal.start();
             }
         } catch (Exception ignored) {
+        }
+    }
+
+    /**
+     * Footer News / page-0 refresh: drop stale FlipView seats (morning deck) before
+     * the next network response — avoids quiet-grow append over an old adapter list.
+     */
+    private void clearHomeFeedFlipForRefresh() {
+        if (list == null) {
+            list = new ArrayList<>();
+        } else {
+            list.clear();
+        }
+        feedSeenPostIds.clear();
+        FlipperAdapter attached = adapter;
+        try {
+            if (attached == null && mFlipView != null) {
+                android.widget.ListAdapter la = mFlipView.getAdapter();
+                if (la instanceof FlipperAdapter) {
+                    attached = (FlipperAdapter) la;
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        if (attached != null) {
+            try {
+                attached.clearAllDataImmediate();
+            } catch (Exception e) {
+                try {
+                    attached.setData(new ArrayList<>());
+                } catch (Exception ignored) {
+                }
+            }
+        }
+        try {
+            if (mFlipView != null) {
+                mFlipView.resetSeatForNewFeed();
+            }
+        } catch (Exception ignored) {
+        }
+        if (txtNoData != null) {
+            txtNoData.setVisibility(View.GONE);
         }
     }
 
@@ -7166,14 +12527,10 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
         flashNewsModeActive = false;
         localFeedFromDailyUpdates = false;
         showLog("Check Point #5 : HomePage performSpecialFeedOpen soft");
-        SharedPrefsData.putBoolImmediate(
-                HomePage.this, Constants.isUnreadPostsSelected, true, Constants.PREF_NAME);
-        SharedPrefsData.putBool(
-                HomePage.this, Constants.isVideoPostsSelected, false, Constants.PREF_NAME);
-        try {
-            OpenPathCache.forceNextFeedNetwork(this);
-        } catch (Exception ignored) {
-        }
+        setFeedModeFlags(true, false);
+        explicitSpecialOpen = true;
+        specialFeedModeActive = true;
+        no_article_message = "Please wait while loading ...";
         try {
             clearSpecialTabBlink();
             enforceExclusiveFooterSelection(R.id.navigation_catagiries);
@@ -7199,7 +12556,9 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
         } catch (Exception ignored) {
         }
         resetFeedCursorsForSoftOpen();
+        clearHomeFeedFlipForRefresh();
         inlist(0);
+        syncFooterTabToFeedMode();
         try {
             applyFooterCenterShare();
         } catch (Exception ignored) {
@@ -7217,7 +12576,7 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
                 || isCalendarMode()
                 || flashNewsModeActive
                 || localFeedFromDailyUpdates
-                || SharedPrefsData.getBool(HomePage.this, Constants.isUnreadPostsSelected, Constants.PREF_NAME);
+                || isSpecialFeedMode();
         try {
             hideHomeDailyUpdatesMode();
         } catch (Exception ignored) {
@@ -7230,20 +12589,13 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
         flashNewsModeActive = false;
         localFeedFromDailyUpdates = false;
         showLog("isUnreadPostsSelected set to false #5");
-        SharedPrefsData.putBoolImmediate(
-                HomePage.this, Constants.isUnreadPostsSelected, false, Constants.PREF_NAME);
-        SharedPrefsData.putBool(
-                HomePage.this, Constants.isVideoPostsSelected, false, Constants.PREF_NAME);
+        setFeedModeFlags(false, false);
+        explicitSpecialOpen = false;
+        specialFeedModeActive = false;
+        no_article_message = "Please wait while loading ...";
         try {
             applyFooterCenterShare();
         } catch (Exception ignored) {
-        }
-        if (forceNetworkRefresh) {
-            try {
-                // Slot-change / soft News: force network page-0 WITHOUT greeting poll.
-                OpenPathCache.forceNextFeedNetwork(this);
-            } catch (Exception ignored) {
-            }
         }
         try {
             selectFooterTabWithoutMotion(R.id.navigation_home);
@@ -7265,29 +12617,25 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
                 && list != null
                 && !list.isEmpty()
                 && layout_with_data != null
-                && layout_with_data.getVisibility() == View.VISIBLE;
+                && layout_with_data.getVisibility() == View.VISIBLE
+                && !isSpecialFeedMode();
         if (!forceNetworkRefresh && contentReady) {
             try {
                 hideHomeFeedLoadingReveal(true);
                 layout_with_data.setVisibility(View.VISIBLE);
+                syncFooterTabToFeedMode();
             } catch (Exception ignored) {
             }
+            scheduleFeedAdWarmAfterVisible();
+            scheduleSettledVideoAutoplayAfterFeedPaint();
             return;
         }
-        try {
-            showHomeFeedLoadingReveal();
-            if (layout_with_data != null) {
-                layout_with_data.setVisibility(View.GONE);
-            }
-        } catch (Exception ignored) {
-        }
-        resetFeedCursorsForSoftOpen();
         final Runnable heavy = () -> {
             if (isFinishing() || isDestroyed()) {
                 return;
             }
             try {
-                inlist(0);
+                reloadHomeFeedFromNewsTabRefresh();
             } catch (Exception e) {
                 e.printStackTrace();
             }
@@ -7471,12 +12819,12 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
                 }
                 setFooterMenuItemVisible(centerSlot, true);
             } else {
-                prepareMagazineShareCenterSlot(centerSlot);
-                hideShareCenterSlotChrome();
                 applyFooterCenterShare();
             }
             setFooterMenuItemVisible(menu.findItem(R.id.navigation_status), showVideos);
             setFooterMenuItemVisible(menu.findItem(R.id.navigation_profile), showProfile);
+            syncHomeFooterCenterColumn();
+            rebalanceHomeFooterTabs();
 
             if (!showSpecial) {
                 try {
@@ -7593,27 +12941,64 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
         }
     }
 
+    /** Coalesce center overlay alignment to the next layout pass (avoids per-flip requestLayout). */
+    private void scheduleRepositionCenterFabForVisibleTabs(long delayMs) {
+        if (bottomNavigationView == null) {
+            return;
+        }
+        bottomNavigationView.removeCallbacks(repositionCenterFabRunnable);
+        if (delayMs <= 0L) {
+            bottomNavigationView.post(repositionCenterFabRunnable);
+        } else {
+            bottomNavigationView.postDelayed(repositionCenterFabRunnable, delayMs);
+        }
+    }
+
     /**
      * Pin center WhatsApp / magazine Share / reporter + onto the empty middle column
      * ({@code navigation_stricker}), never onto Special.
      */
     private void repositionCenterFabForVisibleTabs() {
+        scheduleRepositionCenterFabForVisibleTabs(0L);
+    }
+
+    /** @param slotNotReady true when the center column is not measured yet — will retry once. */
+    private void repositionCenterFabForVisibleTabsInternal(boolean slotNotReady) {
         if (bottomNavigationView == null) {
             return;
         }
         try {
             View shareSlot = findFooterMenuItemView(R.id.navigation_stricker);
+            boolean needCenterSlot = isMagazineShareFooterShowing()
+                    || (imageVIewShareWhatsapp != null
+                            && imageVIewShareWhatsapp.getVisibility() == View.VISIBLE);
+            if (needCenterSlot && (shareSlot == null || shareSlot.getWidth() <= 0)) {
+                if (!slotNotReady) {
+                    scheduleRepositionCenterFabForVisibleTabs(32L);
+                }
+                return;
+            }
             float dx = overlayDxForSlot(shareSlot);
-            if (floatingActionButtonHome != null) {
+            if (needCenterSlot && dx == 0f && shareSlot != null && shareSlot.getWidth() <= 0) {
+                if (!slotNotReady) {
+                    scheduleRepositionCenterFabForVisibleTabs(32L);
+                }
+                return;
+            }
+            if (floatingActionButtonHome != null && floatingActionButtonHome.getTranslationX() != dx) {
                 floatingActionButtonHome.setTranslationX(dx);
             }
             if (imageVIewShareWhatsapp != null
                     && imageVIewShareWhatsapp.getVisibility() == View.VISIBLE) {
-                imageVIewShareWhatsapp.setTranslationX(dx);
+                if (imageVIewShareWhatsapp.getTranslationX() != dx) {
+                    imageVIewShareWhatsapp.setTranslationX(dx);
+                }
             }
             if (layoutMagazineShareFooter != null
                     && layoutMagazineShareFooter.getVisibility() == View.VISIBLE) {
-                layoutMagazineShareFooter.setTranslationX(dx);
+                if (layoutMagazineShareFooter.getTranslationX() != dx) {
+                    layoutMagazineShareFooter.setTranslationX(dx);
+                }
                 if (shareSlot != null && shareSlot.getWidth() > 0) {
                     ViewGroup.LayoutParams lp = layoutMagazineShareFooter.getLayoutParams();
                     if (lp != null && lp.width != shareSlot.getWidth()) {
@@ -7622,9 +13007,401 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
                     }
                 }
             }
+            lastCenterOverlayDx = dx;
             hideShareCenterSlotChrome();
         } catch (Exception e) {
             showLog("repositionCenterFabForVisibleTabs: " + e.getMessage());
+        }
+    }
+
+    /**
+     * Middle column should be open for magazine Share or footer WhatsApp — not on Daily Updates.
+     */
+    private boolean wantsCenterFooterActionSlot() {
+        if (!isDeviceOnline() || isDailyUpdatesMode() || isCalendarMode()) {
+            return false;
+        }
+        if (isDeviceOnline() && ProfileHubConfigHelper.isFooterShowCalendar(this)) {
+            return false;
+        }
+        if (shouldShowMagazineFooterShare()) {
+            return true;
+        }
+        return shouldShowFooterWhatsapp();
+    }
+
+    private static boolean footerMenuItemMatches(@Nullable MenuItem item, boolean wantVisible) {
+        return item != null && item.isVisible() == wantVisible && item.isEnabled() == wantVisible;
+    }
+
+    /**
+     * True when News, Special, Daily Updates, and Profile already match admin flags.
+     * The middle column can then open or close without a full footer rebalance.
+     */
+    private boolean footerTabsBesidesCenterAlreadyMatch() {
+        if (bottomNavigationView == null || bottomNavigationView.getMenu() == null) {
+            return false;
+        }
+        try {
+            Menu menu = bottomNavigationView.getMenu();
+            boolean online = isDeviceOnline();
+            return footerMenuItemMatches(menu.findItem(R.id.navigation_home),
+                    ProfileHubConfigHelper.isFooterShowReload(this))
+                    && footerMenuItemMatches(menu.findItem(R.id.navigation_catagiries),
+                    online && ProfileHubConfigHelper.isFooterShowSpecial(this))
+                    && footerMenuItemMatches(menu.findItem(R.id.navigation_status),
+                    online && ProfileHubConfigHelper.isFooterShowVideos(this))
+                    && footerMenuItemMatches(menu.findItem(R.id.navigation_profile),
+                    online && ProfileHubConfigHelper.isFooterShowProfile(this));
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private void endFooterSelectionTransition() {
+        try {
+            if (bottomNavigationView == null) {
+                return;
+            }
+            View menuChild = bottomNavigationView.getChildAt(0);
+            if (menuChild instanceof ViewGroup) {
+                TransitionManager.endTransitions((ViewGroup) menuChild);
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    private void armSnapFooterMotion() {
+        setFooterSelectionAnimDuration(0L);
+        endFooterSelectionTransition();
+    }
+
+    private void scheduleRestoreFooterMotion() {
+        if (bottomNavigationView == null) {
+            resumeFooterMenuUpdates();
+            setFooterSelectionAnimDuration(FOOTER_SELECTION_ANIM_MS);
+            return;
+        }
+        final View nav = bottomNavigationView;
+        nav.getViewTreeObserver().addOnPreDrawListener(
+                new android.view.ViewTreeObserver.OnPreDrawListener() {
+                    @Override
+                    public boolean onPreDraw() {
+                        android.view.ViewTreeObserver obs = nav.getViewTreeObserver();
+                        if (obs.isAlive()) {
+                            obs.removeOnPreDrawListener(this);
+                        }
+                        try {
+                            endFooterSelectionTransition();
+                        } finally {
+                            resumeFooterMenuUpdates();
+                            setFooterSelectionAnimDuration(FOOTER_SELECTION_ANIM_MS);
+                        }
+                        return true;
+                    }
+                });
+    }
+
+    private void setFooterSelectionAnimDuration(long durationMs) {
+        try {
+            if (bottomNavigationView == null) {
+                return;
+            }
+            View menuChild = bottomNavigationView.getChildAt(0);
+            if (menuChild == null) {
+                return;
+            }
+            Field setField = menuChild.getClass().getDeclaredField("set");
+            setField.setAccessible(true);
+            Object transition = setField.get(menuChild);
+            if (transition instanceof Transition) {
+                ((Transition) transition).setDuration(durationMs);
+            }
+        } catch (Exception e) {
+            showLog("footer selection anim: " + e.getMessage());
+        }
+    }
+
+    private void runWithoutFooterLayoutTransition(Runnable action) {
+        ViewGroup host = home_page_navigation instanceof ViewGroup
+                ? (ViewGroup) home_page_navigation : null;
+        boolean outer = footerLayoutTransitionSuspendDepth == 0;
+        if (outer && host != null) {
+            footerLayoutTransitionSaved = host.getLayoutTransition();
+            host.setLayoutTransition(null);
+        }
+        footerLayoutTransitionSuspendDepth++;
+        try {
+            action.run();
+        } finally {
+            footerLayoutTransitionSuspendDepth--;
+            if (outer && host != null) {
+                host.setLayoutTransition(footerLayoutTransitionSaved);
+                footerLayoutTransitionSaved = null;
+            }
+        }
+    }
+
+    private void runWithFooterMenuUpdatesSuspended(Runnable action) {
+        suspendFooterMenuUpdates();
+        try {
+            action.run();
+        } finally {
+            resumeFooterMenuUpdates();
+        }
+    }
+
+    private void suspendFooterMenuUpdates() {
+        if (footerMenuSuspendCount == 0) {
+            Object presenter = footerNavPresenter();
+            if (presenter == null) {
+                return;
+            }
+            try {
+                Method suspend = presenter.getClass().getMethod(
+                        "setUpdateSuspended", boolean.class);
+                suspend.invoke(presenter, true);
+            } catch (Exception e) {
+                showLog("footer suspend: " + e.getMessage());
+                return;
+            }
+        }
+        footerMenuSuspendCount++;
+    }
+
+    private void resumeFooterMenuUpdates() {
+        if (footerMenuSuspendCount <= 0) {
+            return;
+        }
+        footerMenuSuspendCount--;
+        if (footerMenuSuspendCount > 0) {
+            return;
+        }
+        Object presenter = footerNavPresenter();
+        if (presenter == null) {
+            return;
+        }
+        try {
+            Method suspend = presenter.getClass().getMethod(
+                    "setUpdateSuspended", boolean.class);
+            suspend.invoke(presenter, false);
+        } catch (Exception ignored) {
+        }
+    }
+
+    @Nullable
+    private Object footerNavPresenter() {
+        try {
+            if (bottomNavigationView == null) {
+                return null;
+            }
+            Field field = bottomNavigationView.getClass().getDeclaredField("presenter");
+            field.setAccessible(true);
+            return field.get(bottomNavigationView);
+        } catch (Exception e) {
+            showLog("footer presenter: " + e.getMessage());
+            return null;
+        }
+    }
+
+    /**
+     * Show or hide the middle footer column without {@code buildMenuView} when
+     * the four outer tabs already match admin visibility.
+     */
+    private void setCenterFooterSlotVisibleWithoutRebuild(@Nullable MenuItem item, boolean visible) {
+        if (item == null || bottomNavigationView == null) {
+            return;
+        }
+        View slotView = findFooterMenuItemView(R.id.navigation_stricker);
+        boolean viewMatches = slotView == null
+                || (visible
+                ? slotView.getVisibility() == View.VISIBLE
+                : slotView.getVisibility() != View.VISIBLE);
+        if (item.isVisible() == visible && item.isEnabled() == visible && viewMatches) {
+            return;
+        }
+        boolean structureChange = item.isVisible() != visible;
+        if (structureChange) {
+            liftSpecialPulseBeforeFooterRebind();
+        }
+        endFooterSelectionTransition();
+        runWithFooterMenuUpdatesSuspended(() -> {
+            if (item.isVisible() != visible) {
+                item.setVisible(visible);
+            }
+            if (item.isEnabled() != visible) {
+                item.setEnabled(visible);
+            }
+        });
+        forceFooterItemViewsMatchMenuVisibility();
+        endFooterSelectionTransition();
+    }
+
+    /**
+     * Material can keep item views VISIBLE after MenuItem.setVisible(false).
+     * Force each item view (and weight) to match the menu flags in one pass.
+     */
+    private void forceFooterItemViewsMatchMenuVisibility() {
+        if (bottomNavigationView == null) {
+            return;
+        }
+        try {
+            View menuChild = bottomNavigationView.getChildAt(0);
+            if (!(menuChild instanceof BottomNavigationMenuView)) {
+                return;
+            }
+            BottomNavigationMenuView menuView = (BottomNavigationMenuView) menuChild;
+            for (int i = 0; i < menuView.getChildCount(); i++) {
+                View child = menuView.getChildAt(i);
+                if (!(child instanceof BottomNavigationItemView)) {
+                    continue;
+                }
+                BottomNavigationItemView itemView = (BottomNavigationItemView) child;
+                MenuItem data = itemView.getItemData();
+                if (data == null) {
+                    continue;
+                }
+                boolean wantVisible = data.isVisible();
+                child.setVisibility(wantVisible ? View.VISIBLE : View.GONE);
+                ViewGroup.LayoutParams lp = child.getLayoutParams();
+                if (lp instanceof LinearLayout.LayoutParams) {
+                    LinearLayout.LayoutParams llp = (LinearLayout.LayoutParams) lp;
+                    if (wantVisible) {
+                        llp.width = 0;
+                        llp.weight = 1f;
+                    } else {
+                        llp.width = 0;
+                        llp.weight = 0f;
+                    }
+                    child.setLayoutParams(llp);
+                }
+            }
+            menuView.requestLayout();
+        } catch (Exception e) {
+            showLog("forceFooterItemViewsMatchMenuVisibility: " + e.getMessage());
+        }
+    }
+
+    /**
+     * Hide the empty center menu column when no WhatsApp / magazine Share / Panchangam
+     * overlay is drawn — matches Profile {@code rebalanceProfileFooterTabs} (no white gap).
+     */
+    private void syncHomeFooterCenterColumn() {
+        if (bottomNavigationView == null || bottomNavigationView.getMenu() == null) {
+            return;
+        }
+        try {
+            MenuItem centerSlot = bottomNavigationView.getMenu().findItem(R.id.navigation_stricker);
+            if (centerSlot == null) {
+                return;
+            }
+            boolean showCalendar =
+                    isDeviceOnline()
+                            && ProfileHubConfigHelper.isFooterShowCalendar(this);
+            boolean wantSpacer = wantsCenterFooterActionSlot();
+            boolean spacerOpen = centerSlot.isVisible() && !showCalendar;
+            if (showCalendar) {
+                boolean wasCenterVisible = centerSlot.isVisible();
+                prepareMagazineShareCenterSlot(centerSlot);
+                if (centerSlot.isVisible() != wasCenterVisible) {
+                    if (footerTabsBesidesCenterAlreadyMatch()) {
+                        runWithoutFooterLayoutTransition(() ->
+                                setCenterFooterSlotVisibleWithoutRebuild(centerSlot, true));
+                    } else {
+                        rebalanceHomeFooterTabs();
+                    }
+                }
+                scheduleRepositionCenterFabForVisibleTabs(0L);
+                return;
+            }
+            if (wantSpacer == spacerOpen) {
+                if (wantSpacer) {
+                    prepareMagazineShareCenterSlot(centerSlot);
+                    hideShareCenterSlotChrome();
+                } else if (!wantSpacer) {
+                    centerFooterSpacerPrepared = false;
+                }
+                scheduleRepositionCenterFabForVisibleTabs(0L);
+                return;
+            }
+            if (footerRebalanceDepth > 0) {
+                return;
+            }
+            if (footerTabsBesidesCenterAlreadyMatch()) {
+                runWithoutFooterLayoutTransition(() -> {
+                    setCenterFooterSlotVisibleWithoutRebuild(centerSlot, wantSpacer);
+                    if (wantSpacer) {
+                        prepareMagazineShareCenterSlot(centerSlot);
+                        hideShareCenterSlotChrome();
+                    } else {
+                        centerFooterSpacerPrepared = false;
+                    }
+                });
+                scheduleRepositionCenterFabForVisibleTabs(0L);
+                return;
+            }
+            if (wantSpacer) {
+                prepareMagazineShareCenterSlot(centerSlot);
+                hideShareCenterSlotChrome();
+            } else {
+                centerFooterSpacerPrepared = false;
+                setFooterMenuItemVisible(centerSlot, false);
+            }
+            rebalanceHomeFooterTabs();
+        } catch (Exception e) {
+            showLog("syncHomeFooterCenterColumn: " + e.getMessage());
+        }
+    }
+
+    /** Equal-weight visible footer slots (hidden center = four tabs like Profile). */
+    private void rebalanceHomeFooterTabs() {
+        if (bottomNavigationView == null || footerRebalanceDepth > 0) {
+            return;
+        }
+        footerRebalanceDepth++;
+        try {
+            View menuChild = bottomNavigationView.getChildAt(0);
+            if (!(menuChild instanceof BottomNavigationMenuView)) {
+                return;
+            }
+            BottomNavigationMenuView menuView = (BottomNavigationMenuView) menuChild;
+            boolean needsLayout = false;
+            for (int i = 0; i < menuView.getChildCount(); i++) {
+                View child = menuView.getChildAt(i);
+                if (!(child instanceof BottomNavigationItemView)) {
+                    continue;
+                }
+                BottomNavigationItemView itemView = (BottomNavigationItemView) child;
+                MenuItem data = itemView.getItemData();
+                if (data == null) {
+                    continue;
+                }
+                boolean wantVisible = data.isVisible();
+                int wantVis = wantVisible ? View.VISIBLE : View.GONE;
+                if (child.getVisibility() != wantVis) {
+                    child.setVisibility(wantVis);
+                    needsLayout = true;
+                }
+                ViewGroup.LayoutParams lp = child.getLayoutParams();
+                if (lp instanceof LinearLayout.LayoutParams) {
+                    LinearLayout.LayoutParams llp = (LinearLayout.LayoutParams) lp;
+                    float wantWeight = wantVisible ? 1f : 0f;
+                    if (llp.width != 0 || llp.weight != wantWeight) {
+                        llp.width = 0;
+                        llp.weight = wantWeight;
+                        child.setLayoutParams(llp);
+                        needsLayout = true;
+                    }
+                }
+            }
+            if (needsLayout) {
+                menuView.requestLayout();
+                bottomNavigationView.requestLayout();
+                scheduleRepositionCenterFabForVisibleTabs(0L);
+            }
+        } catch (Exception ignored) {
+        } finally {
+            footerRebalanceDepth--;
         }
     }
 
@@ -7669,6 +13446,11 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
     /** Special tab → system share sheet; News tab → legacy WhatsApp-first paths. */
     private int footerSharePackagingFrom() {
         return isSpecialFeedActive() ? 0 : 1;
+    }
+
+    private boolean isMagazineShareFooterShowing() {
+        return layoutMagazineShareFooter != null
+                && layoutMagazineShareFooter.getVisibility() == View.VISIBLE;
     }
 
     private int getVisiblePostIndex() {
@@ -7753,6 +13535,9 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
 
     private boolean shouldShowMagazineFooterShare() {
         try {
+            if (isDailyUpdatesMode() || isCalendarMode()) {
+                return false;
+            }
             if (visibleFlipIsInviteOrAdShell()) {
                 return false;
             }
@@ -7820,9 +13605,15 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
             return;
         }
         try {
+            if (isDailyUpdatesMode() || isCalendarMode()) {
+                hideFooterCenterShareOverlays();
+                syncHomeFooterCenterColumn();
+                return;
+            }
             if (!isDeviceOnline()) {
                 hideMagazineFooterShare();
                 hideFooterWhatsapp();
+                syncHomeFooterCenterColumn();
                 return;
             }
             if (shouldShowMagazineFooterShare()) {
@@ -7837,6 +13628,7 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
                     hideFooterWhatsapp();
                 }
             }
+            syncHomeFooterCenterColumn();
         } catch (Exception e) {
             showLog("applyFooterCenterShare: " + e.getMessage());
         }
@@ -7877,7 +13669,7 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
                 ivMagazineShareFooter.startAnimation(pulse);
             }
             hideShareCenterSlotChrome();
-            repositionCenterFabForVisibleTabs();
+            scheduleRepositionCenterFabForVisibleTabs(0L);
         } catch (Exception e) {
             showLog("applyMagazineFooterShareOverlay: " + e.getMessage());
         }
@@ -7892,6 +13684,15 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
             if (ivMagazineShareFooter != null) {
                 ivMagazineShareFooter.clearAnimation();
             }
+        } catch (Exception ignored) {
+        }
+    }
+
+    /** Daily Updates / calendar hub — no article center Share or WhatsApp overlay. */
+    private void hideFooterCenterShareOverlays() {
+        try {
+            hideMagazineFooterShare();
+            hideFooterWhatsapp();
         } catch (Exception ignored) {
         }
     }
@@ -7940,45 +13741,13 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
             } else {
                 adapter.showMagazineShareOptions(flipChild, 1);
             }
-        } else if (postType.equalsIgnoreCase("normal_video")) {
-            if ("3".equals(item.getMediaType())) {
-                PlayerView pv = flipChild.findViewById(R.id.normal_video_player);
-                ImageView thumb = flipChild.findViewById(R.id.thaumbnail_for_video);
-                ImageView play = flipChild.findViewById(R.id.imageViewVideoPlayVideo);
-                ProgressBar bar = flipChild.findViewById(R.id.progress_bar_for_video);
-                adapter.shareExoPlayerVideoScreenShot(
-                        flipChild, positionx, shareFrom, pv, thumb, play, bar);
-            } else if ("4".equals(item.getMediaType())) {
-                ImageView thumb = flipChild.findViewById(R.id.imageViewItem__);
-                com.pierfrancescosoffritti.androidyoutubeplayer.core.player.views.YouTubePlayerView yt =
-                        flipChild.findViewById(R.id.youtube_view_half_video);
-                adapter.shareYoutubeVideoScreenShot(flipChild, positionx, yt, shareFrom, thumb);
-            }
-        } else if (postType.equalsIgnoreCase("full_video")) {
-            if ("5".equals(item.getMediaType())) {
-                ImageView thumb = flipChild.findViewById(R.id.thaumbnail_for_video);
-                RelativeLayout exoPlay = flipChild.findViewById(R.id.exo_play_layout);
-                ImageView play = flipChild.findViewById(R.id.imageViewVideoPlayVideo);
-                PlayerView pv = flipChild.findViewById(R.id.normal_video_player);
-                adapter.shareExoPlayerFullVideoShare(
-                        positionx, shareFrom, thumb, exoPlay, play, pv);
-            } else if ("6".equals(item.getMediaType())) {
-                ImageView cover = flipChild.findViewById(R.id.imageViewItem1);
-                RelativeLayout ytLayout = flipChild.findViewById(R.id.layoutYoutubeFullView);
-                com.pierfrancescosoffritti.androidyoutubeplayer.core.player.views.YouTubePlayerView yt =
-                        flipChild.findViewById(R.id.youtube_full_video);
-                ImageView play = flipChild.findViewById(R.id.imageViewPlayVideo);
-                LinearLayout side = flipChild.findViewById(R.id.video_side_menu);
-                adapter.shareYoutubePlayerFullVideoShare(
-                        positionx, shareFrom, cover, yt, ytLayout, play, side);
-            }
+        } else if (postType.equalsIgnoreCase("normal_video")
+                || postType.equalsIgnoreCase("full_video")) {
+            adapter.showVideoShareChooserForPost(positionx, flipChild);
         }
     }
 
-    /**
-     * Half-row WhatsApp chip — same share path as center footer WhatsApp.
-     * Does not re-hit like APIs or start extra feed calls.
-     */
+    /** Footer-only article WhatsApp handoff (no half-row action chip). */
     public void onArticleWhatsappClicked(int position) {
         try {
             if (position >= 0) {
@@ -8110,7 +13879,7 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
                 imageVIewShareWhatsapp.bringToFront();
             }
             hideShareCenterSlotChrome();
-            repositionCenterFabForVisibleTabs();
+            scheduleRepositionCenterFabForVisibleTabs(0L);
         } catch (Exception e) {
             showLog("applyFooterWhatsapp: " + e.getMessage());
         }
@@ -8168,6 +13937,7 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
             }
             homeCalendarHost.setVisibility(View.VISIBLE);
             homeCalendarHost.bringToFront();
+            hideFooterCenterShareOverlays();
         } catch (Exception ignored) {
         }
     }
@@ -8242,9 +14012,86 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
         keepCalendarCovered();
     }
 
+    /**
+     * Paint last Flash page-0 from OpenPath disk ({@link OpenPathCache#FEED_MODE_VIDEO}).
+     * @return true when at least one card was bound
+     */
+    private boolean paintCachedFlashFeed() {
+        try {
+            EncreptionRequest cached =
+                    OpenPathCache.loadFeed(this, 0, OpenPathCache.FEED_MODE_VIDEO);
+            if (cached == null) {
+                cached =
+                        OpenPathCache.loadFeedForOffline(
+                                this, 0, OpenPathCache.FEED_MODE_VIDEO);
+            }
+            if (cached == null || TextUtils.isEmpty(cached.getData())) {
+                return false;
+            }
+            convertListOfArticles(Response.success(cached), 0);
+            if (list == null || list.isEmpty()) {
+                return false;
+            }
+            hideHomeFeedLoadingReveal(true);
+            if (txtNoData != null) {
+                txtNoData.setVisibility(View.GONE);
+            }
+            if (mFlipView != null) {
+                mFlipView.setVisibility(View.VISIBLE);
+            }
+            if (layout_with_data != null) {
+                layout_with_data.setVisibility(View.VISIBLE);
+            }
+            showLog("Flash: painted cached push feed size=" + list.size());
+            return true;
+        } catch (Exception e) {
+            Logone.w(e, "paintCachedFlashFeed");
+            return false;
+        }
+    }
+
+    private void showFlashEmptyState() {
+        try {
+            if (list == null) {
+                list = new ArrayList<>();
+            } else {
+                list.clear();
+            }
+            requestSize = 0;
+            hideHomeFeedLoadingReveal(true);
+            if (adapter != null) {
+                adapter.setData(list);
+            }
+            if (mFlipView != null) {
+                mFlipView.setVisibility(View.GONE);
+            }
+            if (layout_with_data != null) {
+                layout_with_data.setVisibility(View.VISIBLE);
+            }
+            if (txtNoData != null) {
+                txtNoData.setVisibility(View.VISIBLE);
+            }
+            if (nodatascreen != null) {
+                nodatascreen.setText(getString(R.string.breaking_news_empty));
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
     /** Thin Flash News: push_posts page-0 without fat video-tab settle. */
     private void performFlashNewsOpen() {
-        if (isFinishing() || isDestroyed() || !isDeviceOnline()) {
+        if (isFinishing() || isDestroyed()) {
+            return;
+        }
+        if (!isDeviceOnline()) {
+            hideHomeDailyUpdatesMode();
+            flashNewsModeActive = true;
+            category_id = 0;
+            resetFeedCursorsForSoftOpen();
+            hideHomeFeedLoadingReveal(true);
+            if (!paintCachedFlashFeed()) {
+                showFlashEmptyState();
+            }
             return;
         }
         try {
@@ -8255,8 +14102,12 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
         hideLocalFeedChromeThin();
         localFeedFromDailyUpdates = false;
         flashNewsModeActive = true;
-        SharedPrefsData.putBool(
-                HomePage.this, Constants.isUnreadPostsSelected, false, Constants.PREF_NAME);
+        setFeedModeFlags(false, false);
+        category_id = 0;
+        clearMainPublicEdgePage0Satisfied();
+        R2FlashFeedHelper.cancelInflightFetches();
+        R2PushOpenHelper.cancelInflightFetches();
+        R2PostHelper.cancelInflightFetches();
         try {
             selectFooterTabWithoutMotion(R.id.navigation_home);
         } catch (Exception ignored) {
@@ -8265,16 +14116,25 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
             if (mFlipView != null) {
                 mFlipView.setVisibility(View.VISIBLE);
             }
-            showHomeFeedLoadingReveal();
-            if (layout_with_data != null) {
-                layout_with_data.setVisibility(View.GONE);
+            if (comment_page != null) {
+                comment_page.setVisibility(View.GONE);
             }
         } catch (Exception ignored) {
         }
         resetFeedCursorsForSoftOpen();
-        try {
-            OpenPathCache.forceNextFeedNetwork(this);
-        } catch (Exception ignored) {
+        skip = 0;
+        last_post_id = 0;
+        actual_skip = 0;
+        boolean warmed = paintCachedFlashFeed();
+        if (!warmed) {
+            showHomeFeedLoadingReveal();
+            if (layout_with_data != null) {
+                layout_with_data.setVisibility(View.GONE);
+            }
+        } else {
+            skip = 0;
+            last_post_id = 0;
+            actual_skip = 0;
         }
         inlist(0);
     }
@@ -8285,11 +14145,6 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
         }
         hideHomeDailyUpdatesMode();
         hideHomeCalendarMode();
-        flashNewsModeActive = false;
-        localFeedFromDailyUpdates = true;
-        SharedPrefsData.putBool(HomePage.this,
-                Constants.isUnreadPostsSelected, false, Constants.PREF_NAME);
-        selectFooterTabWithoutMotion(R.id.navigation_home);
         try {
             if (mFlipView != null) {
                 mFlipView.setVisibility(View.VISIBLE);
@@ -8303,13 +14158,9 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
             }
         } catch (Exception ignored) {
         }
-        resetFeedCursorsForSoftOpen();
+        beginLocalDistrictFeedOpen(true);
         category_id = -1;
         isFromLocalArticles = true;
-        try {
-            OpenPathCache.forceNextFeedNetwork(this);
-        } catch (Exception ignored) {
-        }
         inlist(-1);
         try {
             showLocalFeedChromeThin();
@@ -8414,4 +14265,120 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
         }
     }
 
+    // --- HomePageSearchSession package bridge ---
+
+    void searchResetCursorsForKeywordOpen() {
+        positionx = 0;
+        last_post_id = 0;
+        skip = 0;
+        actual_skip = 0;
+        isApiRequested = false;
+        category_id = 0;
+        isFromLocalArticles = false;
+        flashNewsModeActive = false;
+        localFeedFromDailyUpdates = false;
+    }
+
+    void searchRewindCursorsAndRefetch() {
+        last_post_id = 0;
+        skip = 0;
+        actual_skip = 0;
+        isApiRequested = false;
+        searchPrepareEmptyFlipForFetch();
+        try {
+            showHomeFeedLoadingReveal();
+        } catch (Exception ignored) {
+        }
+        try {
+            inlist(0);
+        } catch (Exception e) {
+            ShowNews_Data_Values(0, -1);
+        }
+    }
+
+    void searchPrepareEmptyFlipForFetch() {
+        try {
+            if (list == null) {
+                list = new ArrayList<>();
+            } else {
+                list.clear();
+            }
+            FeedEndHelper.stripAll(list);
+            if (mFlipView != null) {
+                mFlipView.resetSeatForNewFeed();
+                mFlipView.setVisibility(View.VISIBLE);
+            }
+            if (adapter != null) {
+                adapter.setDataImmediate(list);
+            }
+            showHomeFeedLoadingReveal();
+            if (layout_with_data != null) {
+                layout_with_data.setVisibility(View.GONE);
+            }
+        } catch (Exception ignored) {
+            list = new ArrayList<>();
+        }
+    }
+
+    @Nullable
+    ArrayList<ModelClass.Datum> searchFeedList() {
+        return list;
+    }
+
+    void searchReplaceFeedList(ArrayList<ModelClass.Datum> next) {
+        list = next;
+    }
+
+    @Nullable
+    FlipView searchFlipView() {
+        return mFlipView;
+    }
+
+    @Nullable
+    FlipperAdapter searchFlipAdapter() {
+        return adapter;
+    }
+
+    void searchParkCursorsFiniteDeck() {
+        skip = Integer.MAX_VALUE / 4;
+        actual_skip = skip;
+        isApiRequested = false;
+        if (list != null) {
+            requestSize = list.size();
+        }
+    }
+
+    void searchNotifyFlipImmediate(ArrayList<ModelClass.Datum> rows) {
+        if (adapter != null) {
+            adapter.setDataImmediate(rows);
+        }
+        positionx = 0;
+    }
+
+    void searchShowFeedChrome() {
+        try {
+            hideHomeFeedLoadingReveal(true);
+            if (layout_with_data != null) {
+                layout_with_data.setVisibility(View.VISIBLE);
+            }
+            if (mFlipView != null) {
+                mFlipView.setVisibility(View.VISIBLE);
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    void searchReloadMainNews() {
+        last_post_id = 0;
+        skip = 0;
+        actual_skip = 0;
+        list = new ArrayList<>();
+        inlist(0);
+    }
+
+    void searchReturnToMainNews() {
+        beginInstantNewsFooterReturn(true);
+    }
+
 }
+
