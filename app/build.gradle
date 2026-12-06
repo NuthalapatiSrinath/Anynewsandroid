@@ -117,8 +117,9 @@ android {
         // 604: prod release — session off; HUD media/img CF cache (R2 /oci vs OCI /n)
         // 605: prod team release — HUD off (EDGE/DEV_EDGE false)
         // 606: push-open CDN ack on main R2 page-0 land (v596+ disabled thin pushopen paint)
-        versionCode 610
-        versionName "3.42.130"
+        // 611: Phase B push tray + rec news overlay tab hide (team release; HUD off)
+        versionCode 611
+        versionName "3.42.131"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         renderscriptTargetApi 33
         renderscriptSupportModeEnabled true
