@@ -2558,7 +2558,9 @@ public class FlipperAdapter extends BaseAdapter implements YouTubePlayer.OnIniti
                             convertView = inflater.inflate(R.layout.ads_screen, parent, false);
                             final ViewGroup layoutParent = convertView.findViewById(R.id.layoutParent);
                             if (layoutParent != null && layoutParent.getLayoutParams() != null) {
-                                layoutParent.getLayoutParams().height = screenHeight;
+                                // Stay inside FlipView page — screenHeight is full display, not feed slot.
+                                layoutParent.getLayoutParams().height =
+                                        ViewGroup.LayoutParams.MATCH_PARENT;
                             }
                             final FrameLayout fl_adplaceholder = convertView.findViewById(R.id.fl_adplaceholder);
                             fl_adplaceholder.setVisibility(View.INVISIBLE);

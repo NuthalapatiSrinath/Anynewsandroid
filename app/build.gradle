@@ -118,7 +118,8 @@ android {
         // 605: prod team release — HUD off (EDGE/DEV_EDGE false)
         // 606: push-open CDN ack on main R2 page-0 land (v596+ disabled thin pushopen paint)
         // 611: Phase B push tray + rec news overlay tab hide (team release; HUD off)
-        versionCode 611
+        // 612: ad seat layout — revert WIP weights; overlay INVISIBLE nav; MATCH_PARENT ad card
+        versionCode 612
         versionName "3.42.131"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         renderscriptTargetApi 33

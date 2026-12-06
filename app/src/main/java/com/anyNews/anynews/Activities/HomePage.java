@@ -4112,13 +4112,17 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
                 new AdScreenArticleOverlay.HostCallback() {
                     @Override
                     public void onOverlayShown() {
+                        // INVISIBLE keeps feed weight slot — GONE lets the FlipView grow full-screen.
                         if (home_page_navigation != null) {
-                            home_page_navigation.setVisibility(View.GONE);
+                            home_page_navigation.setVisibility(View.INVISIBLE);
                         }
                     }
 
                     @Override
                     public void onOverlayHidden() {
+                        if (home_page_navigation != null) {
+                            home_page_navigation.setVisibility(View.VISIBLE);
+                        }
                         updateHomePageNavigationForSeat();
                     }
                 });

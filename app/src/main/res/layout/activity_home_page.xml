@@ -454,15 +454,6 @@
                     android:focusable="true"
                     android:visibility="gone" />
 
-                <!-- Ad-screen recommend tap: temp article surface (does not splice FlipView). -->
-                <FrameLayout
-                    android:id="@+id/home_ad_article_overlay_host"
-                    android:layout_width="match_parent"
-                    android:layout_height="match_parent"
-                    android:clickable="true"
-                    android:focusable="true"
-                    android:visibility="gone" />
-
                 <!-- Panchangam | Raasi top chrome retired — separate Daily Updates tiles open each page. -->
                 <include
                     android:id="@+id/include_home_calendar_ttd_toggle"
@@ -489,6 +480,19 @@
                     android:layout_height="wrap_content"
                     android:layout_gravity="bottom"
                     android:visibility="gone" />
+
+                <!-- Dev edge API HUD — top-end, clear of feed media and recommended rows. -->
+                <FrameLayout
+                    android:id="@+id/edge_debug_hud_host"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_gravity="top|end"
+                    android:layout_marginTop="8dp"
+                    android:layout_marginEnd="8dp"
+                    android:clickable="false"
+                    android:focusable="false"
+                    android:importantForAccessibility="no"
+                    android:visibility="visible" />
 
                 </FrameLayout>
 
@@ -649,6 +653,16 @@
                 </LinearLayout>
 
             </androidx.percentlayout.widget.PercentRelativeLayout>
+
+            <!-- Ad-screen recommend tap: full-bleed temp reader (feed + tab slot); does not splice FlipView. -->
+            <FrameLayout
+                android:id="@+id/home_ad_article_overlay_host"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:clickable="true"
+                android:elevation="24dp"
+                android:focusable="true"
+                android:visibility="gone" />
 
             <!-- Top-left profile chip (default GONE — use bottom footer Profile tab). -->
             <FrameLayout
