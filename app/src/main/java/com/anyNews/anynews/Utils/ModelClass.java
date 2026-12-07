@@ -66,6 +66,10 @@ public class ModelClass implements Serializable {
         @SerializedName("images")
         @Expose
         private List<String> images = null;
+        /** Higher-fidelity / R2 mirror when {@code images} is 2G CDN variant. */
+        @SerializedName("wifi_images")
+        @Expose
+        private List<String> wifiImages = null;
         @SerializedName("video_url")
         @Expose
         private String videoUrl;
@@ -552,6 +556,14 @@ public class ModelClass implements Serializable {
 
         public void setImages(List<String> images) {
             this.images = images;
+        }
+
+        public List<String> getWifiImages() {
+            return wifiImages;
+        }
+
+        public void setWifiImages(List<String> wifiImages) {
+            this.wifiImages = wifiImages;
         }
 
         public String getVideoUrl() {
