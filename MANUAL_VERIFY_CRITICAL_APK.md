@@ -2,9 +2,7 @@
 
 **Build:** `assembleRelease` → install on emulator-5554 or device.  
 **APK copy:** `android/app/build/outputs/apk/release/AnyNews_<versionName>_release.apk` (or copy from there to **Downloads** for sideload).  
-**Edge API HUD:** Top-right rolling log when `DEV_EDGE_HUD` / `EDGE_DEBUG_HUD` are true (current dev-API release). CF HIT = white, CF MISS = amber, Redis/Mongo/List POST = red. Flip the feed and confirm lines update while scrolling.
-
-**AdMob on HUD:** On feed page 0 / flip index 0, `shouldRunAdScrollPrefetch` is false — expect **no** `AdMob preload` until you flip past the first card or paginate. After flip, short lines like `AdMob preload reqPos=5`, `AdMob request start pos=…`, `AdMob skip pool ready reqPos=…`. Full detail remains in logcat (`AnyNewsFlipAd`).  
+**AdMob logcat:** On feed page 0 / flip index 0, `shouldRunAdScrollPrefetch` is false — expect **no** `AdMob preload` until you flip past the first card or paginate. After flip, filter logcat tag `AnyNewsFlipAd` for preload/load/skip lines.  
 **Tab:** Home / main national feed (center flip stream, not Special/Search/Video).
 
 ## A — Feed must not stop ~10

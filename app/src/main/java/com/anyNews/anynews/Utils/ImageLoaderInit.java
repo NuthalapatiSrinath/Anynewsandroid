@@ -36,8 +36,6 @@ public final class ImageLoaderInit {
                         .threadPoolSize(SafeBitmapDecode.isLowRam(app) ? 2 : 3);
         if (BuildConfig.DEBUG) {
             builder.imageDownloader(new DebugSslImageDownloader(app));
-        } else if (EdgeDebugHud.isEnabled()) {
-            builder.imageDownloader(new HudAwareImageDownloader(app));
         }
         loader.init(builder.build());
     }

@@ -172,7 +172,6 @@ import com.anyNews.anynews.Utils.PushOpenAckHelper;
 import com.anyNews.anynews.Utils.R2PushOpenHelper;
 import com.anyNews.anynews.Utils.TypographyFeedSyncHelper;
 import com.anyNews.anynews.Utils.PublicEdgeTelemetry;
-import com.anyNews.anynews.Utils.EdgeDebugHud;
 import com.anyNews.anynews.Utils.EdgeFeedPostNormalizer;
 import com.anyNews.anynews.Utils.VideoAutoplayConfig;
 import com.anyNews.anynews.Utils.ReadArticleStore;
@@ -269,31 +268,9 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
 
     private static void flipAdLog(String msg) {
         Log.d(FLIP_AD_LOG_TAG, msg);
-        String hud = flipAdHudLine(msg);
-        if (hud != null) {
-            EdgeDebugHud.logAdEvent(hud);
-        }
     }
 
-    /** HUD: one line per feed native load / outcome (no duplicate defer/skip spam). */
-    @Nullable
-    private static String flipAdHudLine(@NonNull String msg) {
-        if (msg.startsWith("AdMob load reqPos=")
-                || msg.startsWith("Facebook load reqPos=")) {
-            return msg;
-        }
-        if (msg.startsWith("AdMob onNativeAdLoaded pos=")
-                || msg.startsWith("Facebook onAdLoaded pos=")) {
-            return msg;
-        }
-        if (msg.startsWith("AdMob onAdFailed pos=")
-                || msg.startsWith("Facebook onAdFailed pos=")) {
-            return msg;
-        }
-        return null;
-    }
-
-    /** Last eight chars of AdMob unit segment for HUD load/fail lines. */
+    /** Last eight chars of AdMob unit segment for flip-ad log lines. */
     @NonNull
     private static String feedAdUnitHudTail(@Nullable String unitId) {
         if (TextUtils.isEmpty(unitId)) {
@@ -1013,9 +990,6 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
                                 HomePage.this, initializationStatus -> {}));
 //        RequestConfiguration.Builder requestConfiguration=new RequestConfiguration.Builder().setTestDeviceIds(Arrays.asList("CEB66515B6C9B2ECD92786955DF252CD"));
 //        MobileAds.setRequestConfiguration(requestConfiguration.build());
-        View edgeHudHost = findViewById(R.id.edge_debug_hud_host);
-        EdgeDebugHud.attach(
-                this, edgeHudHost instanceof ViewGroup ? (ViewGroup) edgeHudHost : null);
         allsharedpreference = new Allsharedpreference(HomePage.this);
         Activity=this;
         activity=this;
@@ -3829,31 +3803,6 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
         }
     }
 
-    /** Push-open HUD after {@link #ensureClientFeedAdsReady} ran in {@link #convertListOfArticles}. */
-    private void ensureFeedAdsAfterPushOpen(@Nullable EncreptionRequest enc) {
-        if (isSpecialFeedActive() || !isPushStickyFeedOpen() || isFinishing() || isDestroyed()) {
-            return;
-        }
-        if (EdgeDebugHud.isEnabled()) {
-                        int adSeats = 0;
-                        if (list != null) {
-                            for (ModelClass.Datum d : list) {
-                                if (d != null
-                                        && d.getPostType() != null
-                                        && "ad".equalsIgnoreCase(d.getPostType())) {
-                                    adSeats++;
-                                }
-                            }
-                        }
-                        EdgeDebugHud.logAdEvent(
-                                "push-open ad warm list="
-                                        + (list != null ? list.size() : 0)
-                                        + " seats="
-                                        + adSeats
-                                        + " pos="
-                                        + positionx);
-        }
-    }
 
     private void loadInterstitialAd(String adCode, Integer ad_req_position) {
         AdRequest adRequest = new AdRequest.Builder().build();
@@ -7849,18 +7798,7 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
                                 }
                                 if (localBody != null
                                         && R2PushOpenHelper.isAcceptableForPin(
-                                                localBody, skipForWrap, pinForWrap)) {
-                                    String r2Url = R2MainFeedHelper.getLastR2FetchUrl();
-                                    if (!TextUtils.isEmpty(r2Url)) {
-                                        EdgeDebugHud.notifyR2FeedGet(
-                                                r2Url,
-                                                R2MainFeedHelper.getLastR2ResponseHeaders());
-                                    }
-                                    EdgeDebugHud.stageFeedSource(
-                                            EdgeDebugHud.buildR2FeedSourceLabel(
-                                                    R2MainFeedHelper.getLastR2CfCacheStatus(),
-                                                    R2MainFeedHelper.getLastR2ResponseHeaders()));
-                                    PublicEdgeFeedHelper.deliverPlainEdgeOnMain(
+                                                localBody, skipForWrap, pinForWrap)) {                                    PublicEdgeFeedHelper.deliverPlainEdgeOnMain(
                                             getApplicationContext(),
                                             localBody,
                                             pinForWrap,
@@ -7940,18 +7878,7 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
                                         && R2PushOpenHelper.isAcceptableForPin(
                                                 pushBody, skipForWrap, pinForWrap)
                                         && pushOpenArticleRows
-                                                >= MIN_ARTICLE_ROWS_FOR_CLIENT_AD_SEATS) {
-                                    String r2Url = R2PushOpenHelper.getLastR2FetchUrl();
-                                    if (!TextUtils.isEmpty(r2Url)) {
-                                        EdgeDebugHud.notifyR2FeedGet(
-                                                r2Url,
-                                                R2PushOpenHelper.getLastR2ResponseHeaders());
-                                    }
-                                    EdgeDebugHud.stageFeedSource(
-                                            EdgeDebugHud.buildR2FeedSourceLabel(
-                                                    R2PushOpenHelper.getLastR2CfCacheStatus(),
-                                                    R2PushOpenHelper.getLastR2ResponseHeaders()));
-                                    PublicEdgeFeedHelper.deliverPlainEdgeOnMain(
+                                                >= MIN_ARTICLE_ROWS_FOR_CLIENT_AD_SEATS) {                                    PublicEdgeFeedHelper.deliverPlainEdgeOnMain(
                                             getApplicationContext(),
                                             pushBody,
                                             pinForWrap,
@@ -7999,18 +7926,6 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
                                                 + " reason="
                                                 + pushOpenFailReason
                                                 + " → main R2 / List");
-                                if (EdgeDebugHud.isEnabled()) {
-                                    String missUrl =
-                                            R2PushOpenHelper.getLastR2FetchUrl();
-                                    EdgeDebugHud.logAdEvent(
-                                            "R2 pushopen miss pin="
-                                                    + pinForWrap
-                                                    + " reason="
-                                                    + pushOpenFailReason
-                                                    + (TextUtils.isEmpty(missUrl)
-                                                            ? ""
-                                                            : " " + missUrl));
-                                }
                                 R2MainFeedHelper.getInstance()
                                         .fetchPage(
                                                 getApplicationContext(),
@@ -8027,22 +7942,6 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
                                                                     mainBody, skipForWrap)
                                                             && R2PushOpenHelper.containsPostId(
                                                                     mainBody, pinForWrap)) {
-                                                        String r2Url =
-                                                                R2MainFeedHelper
-                                                                        .getLastR2FetchUrl();
-                                                        if (!TextUtils.isEmpty(r2Url)) {
-                                                            EdgeDebugHud.notifyR2FeedGet(
-                                                                    r2Url,
-                                                                    R2MainFeedHelper
-                                                                            .getLastR2ResponseHeaders());
-                                                        }
-                                                        EdgeDebugHud.stageFeedSource(
-                                                                EdgeDebugHud
-                                                                        .buildR2FeedSourceLabel(
-                                                                                R2MainFeedHelper
-                                                                                        .getLastR2CfCacheStatus(),
-                                                                                R2MainFeedHelper
-                                                                                        .getLastR2ResponseHeaders()));
                                                         PublicEdgeFeedHelper
                                                                 .deliverPlainEdgeOnMain(
                                                                         getApplicationContext(),
@@ -8121,18 +8020,7 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
                                 }
                                 if (shareBody != null
                                         && R2PostHelper.isAcceptableForPin(
-                                                shareBody, skipForWrap, pinForWrap)) {
-                                    String r2Url = R2PostHelper.getLastR2FetchUrl();
-                                    if (!TextUtils.isEmpty(r2Url)) {
-                                        EdgeDebugHud.notifyR2FeedGet(
-                                                r2Url,
-                                                R2PostHelper.getLastR2ResponseHeaders());
-                                    }
-                                    EdgeDebugHud.stageFeedSource(
-                                            EdgeDebugHud.buildR2FeedSourceLabel(
-                                                    R2PostHelper.getLastR2CfCacheStatus(),
-                                                    R2PostHelper.getLastR2ResponseHeaders()));
-                                    PublicEdgeFeedHelper.deliverPlainEdgeOnMain(
+                                                shareBody, skipForWrap, pinForWrap)) {                                    PublicEdgeFeedHelper.deliverPlainEdgeOnMain(
                                             getApplicationContext(),
                                             shareBody,
                                             pinForWrap,
@@ -8184,18 +8072,7 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
                                     return;
                                 }
                                 if (body != null
-                                        && R2FlashFeedHelper.isAcceptable(body, skipForWrap)) {
-                                    String r2Url = R2FlashFeedHelper.getLastR2FetchUrl();
-                                    if (!TextUtils.isEmpty(r2Url)) {
-                                        EdgeDebugHud.notifyR2FeedGet(
-                                                r2Url,
-                                                R2FlashFeedHelper.getLastR2ResponseHeaders());
-                                    }
-                                    EdgeDebugHud.stageFeedSource(
-                                            EdgeDebugHud.buildR2FeedSourceLabel(
-                                                    R2FlashFeedHelper.getLastR2CfCacheStatus(),
-                                                    R2FlashFeedHelper.getLastR2ResponseHeaders()));
-                                    PublicEdgeFeedHelper.deliverPlainEdgeOnMain(
+                                        && R2FlashFeedHelper.isAcceptable(body, skipForWrap)) {                                    PublicEdgeFeedHelper.deliverPlainEdgeOnMain(
                                             getApplicationContext(),
                                             body,
                                             pinForWrap,
@@ -8269,18 +8146,7 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
                                     if (r2Page == 0 && !r2Special && r2CategoryId <= 0) {
                                         TypographyFeedSyncHelper.maybeSyncAfterMainPage0(
                                                 getApplicationContext(), body);
-                                    }
-                                    String r2Url = R2MainFeedHelper.getLastR2FetchUrl();
-                                    if (!TextUtils.isEmpty(r2Url)) {
-                                        EdgeDebugHud.notifyR2FeedGet(
-                                                r2Url,
-                                                R2MainFeedHelper.getLastR2ResponseHeaders());
-                                    }
-                                    EdgeDebugHud.stageFeedSource(
-                                            EdgeDebugHud.buildR2FeedSourceLabel(
-                                                    R2MainFeedHelper.getLastR2CfCacheStatus(),
-                                                    R2MainFeedHelper.getLastR2ResponseHeaders()));
-                                    PublicEdgeFeedHelper.deliverPlainEdgeOnMain(
+                                    }                                    PublicEdgeFeedHelper.deliverPlainEdgeOnMain(
                                             getApplicationContext(),
                                             body,
                                             pinForWrap,
@@ -8387,10 +8253,6 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
                                     && response.isSuccessful()
                                     && PublicEdgeFeedHelper.isAcceptableEdgeResponse(
                                             body, skip)) {
-                                EdgeDebugHud.notifyPublicFeedResponse(call, response);
-                                EdgeDebugHud.stageFeedSource(
-                                        EdgeDebugHud.buildFeedSourceLabel(
-                                                response, body, false));
                                 String telKind =
                                         flashNewsModeActive
                                                 ? "flash"
@@ -8830,10 +8692,6 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
                                             && response.isSuccessful()
                                             && PublicEdgeFeedHelper.isAcceptableEdgeResponse(
                                                     body, skipForWrap)) {
-                                        EdgeDebugHud.notifyPublicFeedResponse(call, response);
-                                        EdgeDebugHud.stageFeedSource(
-                                                EdgeDebugHud.buildFeedSourceLabel(
-                                                        response, body, false));
                                         PublicEdgeFeedHelper.deliverPlainEdgeOnMain(
                                                 getApplicationContext(),
                                                 body,
@@ -8933,7 +8791,6 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
                     if (call != null && call.isCanceled()) {
                         return;
                     }
-                    EdgeDebugHud.stageFeedSource("Feed: Server · List");
                     convertListOfArticles(response, reqPos);
                 }
 
@@ -9315,7 +9172,6 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
                         }
                         rememberFeedSeenPostIds(validateUserOtp.getData());
                         addUniqueArticles(validateUserOtp.getData());
-                        EdgeDebugHud.flushStagedFeedSource();
                         if (pageReplace) {
                             try {
                                 SessionAnalyticsTracker.get()
@@ -9430,9 +9286,6 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
                                 ensureGreetingFeedCoordinator().stampAfterSuccessfulPage0();
                             } catch (Exception ignored) {
                             }
-                        }
-                        if (pageReplace && isPushStickyFeedOpen()) {
-                            ensureFeedAdsAfterPushOpen(encreptionRequest);
                         }
                         if (reqPos == 3) {
                             clearPaginationInFlight();
@@ -10442,7 +10295,6 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
         } catch (Exception ignored) {
         }
         adapter = null;
-        EdgeDebugHud.detach(this);
         super.onDestroy();
         isFromLocalArticles=false;
 

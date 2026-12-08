@@ -139,7 +139,6 @@ public final class OpenPathFeedPrefetcher {
                                                         response, 0L));
                                 return;
                             }
-                            EdgeDebugHud.notifyPublicFeedResponse(c, response);
                             PublicEdgeTelemetry.reportFeedResponse(
                                     response, "main", langId, 0L);
                             EncreptionRequest wrapped =

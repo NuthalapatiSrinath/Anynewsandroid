@@ -88,16 +88,6 @@ public final class ViewsBatchTracker {
             .connectTimeout(8, TimeUnit.SECONDS)
             .readTimeout(15, TimeUnit.SECONDS)
             .writeTimeout(15, TimeUnit.SECONDS)
-            .addNetworkInterceptor(
-                    chain -> {
-                        Request request = chain.request();
-                        okhttp3.Response response = chain.proceed(request);
-                        try {
-                            EdgeDebugHud.notifyHttp(request, response);
-                        } catch (Exception ignored) {
-                        }
-                        return response;
-                    })
             .build();
 
     private final Handler mainHandler = new Handler(Looper.getMainLooper());

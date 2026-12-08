@@ -9,7 +9,7 @@ import okhttp3.Request;
 import okhttp3.Response;
 
 /**
- * Observes all {@link RestApiClient} OkHttp traffic (edge HUD + origin watch on dev / dev-API release).
+ * Observes all {@link RestApiClient} OkHttp traffic for origin watch / telemetry.
  * Never alters requests/responses; beacons are fire-and-forget.
  */
 public final class EdgeOriginWatchInterceptor implements Interceptor {
@@ -36,11 +36,6 @@ public final class EdgeOriginWatchInterceptor implements Interceptor {
             /* never break the call path */
         }
         Response response = chain.proceed(request);
-        try {
-            EdgeDebugHud.notifyHttp(request, response);
-        } catch (Exception ignored) {
-            /* never break the call path */
-        }
         try {
             PublicEdgeTelemetry.reportOutboundCall(request, response);
         } catch (Exception ignored) {

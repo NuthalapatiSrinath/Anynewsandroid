@@ -481,19 +481,6 @@
                     android:layout_gravity="bottom"
                     android:visibility="gone" />
 
-                <!-- Dev edge API HUD — top-end, clear of feed media and recommended rows. -->
-                <FrameLayout
-                    android:id="@+id/edge_debug_hud_host"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_gravity="top|end"
-                    android:layout_marginTop="8dp"
-                    android:layout_marginEnd="8dp"
-                    android:clickable="false"
-                    android:focusable="false"
-                    android:importantForAccessibility="no"
-                    android:visibility="visible" />
-
                 </FrameLayout>
 
                 <!-- App update banner (admin soft/force). Above bottom nav; does not block flip. -->
