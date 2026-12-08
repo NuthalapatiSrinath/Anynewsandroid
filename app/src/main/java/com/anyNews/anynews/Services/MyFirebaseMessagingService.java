@@ -339,11 +339,69 @@ public class MyFirebaseMessagingService extends FirebaseMessagingService {
     /** Numeric post id. {@code TITLE} is sometimes overwritten with the visible headline. */
     public static final String EXTRA_PUSH_POST_ID = "post_id";
 
+    /**
+     * Mongo {@code push_notifications.push_id} from FCM data (not the Android tray
+     * {@link #EXTRA_PUSH_NOTIFICATION_ID}). Ack / CDN opens must use this; tray ids
+     * often equal {@code post_id} and match zero Mongo rows.
+     */
+    public static final String EXTRA_MONGO_PUSH_ROW_ID = "mongo_push_id";
+
+    /** FCM data {@code push_feed}: {@code local} or {@code national}. */
+    public static final String EXTRA_PUSH_FEED = "push_feed";
+
+    /** District-local push geo from FCM ({@code state_id} / {@code dist_id}). */
+    public static final String EXTRA_PUSH_STATE_ID = "push_state_id";
+    public static final String EXTRA_PUSH_DIST_ID = "push_dist_id";
+    public static final String EXTRA_PUSH_CATEGORY_ID = "push_category_id";
+
+    /** Parsed push-open feed target (national pushopen vs local R2 desk). */
+    public static final class PushOpenFeedTarget {
+        public final boolean local;
+        public final int categoryId;
+        public final int stateId;
+        public final int distId;
+
+        PushOpenFeedTarget(boolean local, int categoryId, int stateId, int distId) {
+            this.local = local;
+            this.categoryId = categoryId;
+            this.stateId = stateId;
+            this.distId = distId;
+        }
+
+        public static PushOpenFeedTarget national() {
+            return new PushOpenFeedTarget(false, 0, 0, 0);
+        }
+    }
+
     private static final int RECENT_PUSH_LOG_CAP = 24;
     private static final long HISTORY_PUSH_MAX_AGE_MS = 24L * 60L * 60L * 1000L;
 
     public static boolean isOpenPushAction(@Nullable String action) {
         return action != null && action.startsWith(ACTION_OPEN_PUSH_PREFIX);
+    }
+
+    /**
+     * Tray tap (or splash handoff with the same markers). A numeric {@code TITLE}
+     * alone is not enough — normal launcher / share opens must not qualify.
+     */
+    public static boolean isPushNotificationTapIntent(@Nullable Intent intent) {
+        if (intent == null) {
+            return false;
+        }
+        if (isOpenPushAction(intent.getAction()) || isPushOpenUri(intent.getData())) {
+            return true;
+        }
+        try {
+            if (intent.getBooleanExtra("notification", false)) {
+                return true;
+            }
+        } catch (Exception ignored) {
+        }
+        String titile = intent.getStringExtra("TITILE");
+        if (titile == null || titile.isEmpty() || "null".equalsIgnoreCase(titile)) {
+            return false;
+        }
+        return isNumericPostId(titile);
     }
 
     /**
@@ -513,6 +571,156 @@ public class MyFirebaseMessagingService extends FirebaseMessagingService {
         }
     }
 
+    /**
+     * National main ({@code pushopen/...}) vs Telugu district local R2 from tray
+     * extras or FCM {@code OBJECT} JSON ({@code push_feed}, {@code category_id}).
+     */
+    @NonNull
+    public static PushOpenFeedTarget resolvePushFeedTarget(@Nullable Intent intent) {
+        if (intent == null) {
+            return PushOpenFeedTarget.national();
+        }
+        String feed = intent.getStringExtra(EXTRA_PUSH_FEED);
+        int catExtra = intent.getIntExtra(EXTRA_PUSH_CATEGORY_ID, Integer.MIN_VALUE);
+        int state = intent.getIntExtra(EXTRA_PUSH_STATE_ID, 0);
+        int dist = intent.getIntExtra(EXTRA_PUSH_DIST_ID, 0);
+        if ((feed == null || feed.isEmpty()) && catExtra == Integer.MIN_VALUE) {
+            PushOpenFeedTarget fromJson = pushFeedTargetFromObjectJson(intent.getStringExtra("OBJECT"));
+            if (fromJson.local) {
+                return fromJson;
+            }
+        }
+        if (isLocalPushFeedToken(feed) || catExtra == -1) {
+            if (state <= 0 || dist <= 0) {
+                PushOpenFeedTarget fromJson =
+                        pushFeedTargetFromObjectJson(intent.getStringExtra("OBJECT"));
+                if (fromJson.local && fromJson.stateId > 0 && fromJson.distId > 0) {
+                    return fromJson;
+                }
+            }
+            if (state > 0 && dist > 0) {
+                return new PushOpenFeedTarget(true, -1, state, dist);
+            }
+        }
+        return PushOpenFeedTarget.national();
+    }
+
+    /** Copy push feed routing extras from a tray / splash intent onto Home. */
+    public static void copyPushFeedExtras(
+            @Nullable Intent source, @NonNull Intent destination) {
+        if (source == null) {
+            return;
+        }
+        PushOpenFeedTarget target = resolvePushFeedTarget(source);
+        if (!target.local) {
+            return;
+        }
+        destination.putExtra(EXTRA_PUSH_FEED, "local");
+        destination.putExtra(EXTRA_PUSH_CATEGORY_ID, -1);
+        if (target.stateId > 0) {
+            destination.putExtra(EXTRA_PUSH_STATE_ID, target.stateId);
+        }
+        if (target.distId > 0) {
+            destination.putExtra(EXTRA_PUSH_DIST_ID, target.distId);
+        }
+    }
+
+    private static boolean isLocalPushFeedToken(@Nullable String feed) {
+        return feed != null && "local".equalsIgnoreCase(feed.trim());
+    }
+
+    @NonNull
+    private static PushOpenFeedTarget pushFeedTargetFromObjectJson(@Nullable String objectJson) {
+        if (objectJson == null || objectJson.trim().isEmpty() || "{}".equals(objectJson.trim())) {
+            return PushOpenFeedTarget.national();
+        }
+        try {
+            org.json.JSONObject object = new org.json.JSONObject(objectJson);
+            String feed = object.optString("push_feed", "");
+            int cat = object.optInt("category_id", 0);
+            int state = object.optInt("state_id", 0);
+            int dist = object.optInt("dist_id", 0);
+            if (isLocalPushFeedToken(feed) || cat == -1) {
+                if (state > 0 && dist > 0) {
+                    return new PushOpenFeedTarget(true, -1, state, dist);
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return PushOpenFeedTarget.national();
+    }
+
+    private static void stampPushFeedExtrasOnIntent(
+            @NonNull Intent intent, @Nullable String objectJson) {
+        PushOpenFeedTarget target = pushFeedTargetFromObjectJson(objectJson);
+        if (!target.local) {
+            return;
+        }
+        intent.putExtra(EXTRA_PUSH_FEED, "local");
+        intent.putExtra(EXTRA_PUSH_CATEGORY_ID, target.categoryId);
+        if (target.stateId > 0) {
+            intent.putExtra(EXTRA_PUSH_STATE_ID, target.stateId);
+        }
+        if (target.distId > 0) {
+            intent.putExtra(EXTRA_PUSH_DIST_ID, target.distId);
+        }
+    }
+
+    /** FCM data {@code push_id} (Mongo push row), not Android notify() id. */
+    private static long mongoPushRowIdFromObjectJson(@Nullable String objectJson) {
+        if (objectJson == null || objectJson.trim().isEmpty() || "{}".equals(objectJson.trim())) {
+            return 0L;
+        }
+        try {
+            org.json.JSONObject object = new org.json.JSONObject(objectJson);
+            return parsePositiveLongId(object.optString("push_id", ""));
+        } catch (Exception e) {
+            return 0L;
+        }
+    }
+
+    private static long parsePositiveLongId(@Nullable String raw) {
+        if (raw == null) {
+            return 0L;
+        }
+        String t = raw.trim();
+        if (t.isEmpty() || "null".equalsIgnoreCase(t) || "0".equals(t)) {
+            return 0L;
+        }
+        try {
+            long v = Long.parseLong(t);
+            return v > 0L ? v : 0L;
+        } catch (NumberFormatException e) {
+            return 0L;
+        }
+    }
+
+    /**
+     * Mongo push_notifications.push_id carried on the tap intent. Prefer the
+     * dedicated extra; fall back to FCM {@code OBJECT} JSON. Never use tray
+     * {@link #EXTRA_PUSH_NOTIFICATION_ID} — that is often the post id.
+     */
+    public static long mongoPushRowIdFromIntent(@Nullable Intent intent) {
+        if (intent == null) {
+            return 0L;
+        }
+        try {
+            long extra = intent.getLongExtra(EXTRA_MONGO_PUSH_ROW_ID, 0L);
+            if (extra > 0L) {
+                return extra;
+            }
+        } catch (Exception ignored) {
+        }
+        try {
+            long fromString = parsePositiveLongId(intent.getStringExtra(EXTRA_MONGO_PUSH_ROW_ID));
+            if (fromString > 0L) {
+                return fromString;
+            }
+        } catch (Exception ignored) {
+        }
+        return mongoPushRowIdFromObjectJson(intent.getStringExtra("OBJECT"));
+    }
+
     @Nullable
     private static String matchRememberedTitle(@NonNull Context context, @NonNull Intent intent) {
         String[] keys = new String[] {
@@ -644,12 +852,17 @@ public class MyFirebaseMessagingService extends FirebaseMessagingService {
         resultIntent.putExtra("TITILE", postId);
         resultIntent.putExtra("TITLE", postId);
         resultIntent.putExtra(EXTRA_PUSH_POST_ID, postId);
+        long mongoPushRowId = mongoPushRowIdFromObjectJson(objectJson);
+        if (mongoPushRowId > 0L) {
+            resultIntent.putExtra(EXTRA_MONGO_PUSH_ROW_ID, mongoPushRowId);
+        }
         if (title != null) {
             resultIntent.putExtra("TITLE_REWARDS", title);
         }
         if (objectJson != null) {
             resultIntent.putExtra("OBJECT", objectJson);
         }
+        stampPushFeedExtrasOnIntent(resultIntent, objectJson);
         String diversifier = objectJson != null ? objectJson : title;
         int notificationId = safeNotificationId(postId, diversifier);
         String actionId = isNumericPostId(postId) ? postId.trim() : String.valueOf(notificationId);

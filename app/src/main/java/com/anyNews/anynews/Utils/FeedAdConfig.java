@@ -10,7 +10,7 @@ import androidx.annotation.Nullable;
  * In-feed ad seats / format / unit + load knobs.
  *
  * <p>Seat placement is hardcoded at {@link #FIXED_AD_POSITIONS} (0-based FlipView
- * list indices: index 0 = first article, 1 = first ad, …). Admin/splash
+ * list indices: index 0–1 = first two articles, 2 = first ad, …). Admin/splash
  * {@code feed_ad_every_n} is inert for seats — still
  * persisted for compat but never used to place shells.
  *
@@ -54,10 +54,10 @@ public final class FeedAdConfig {
             "ca-app-pub-8562336752221105/8909042175";
 
     /**
-     * Hardcoded AdMob seats — 0-based flip list indices (position 0 = first
-     * article, 1 = first ad seat, then 5/9/14/19). Exactly five seats; not every-N.
+     * Hardcoded AdMob seats — 0-based flip list indices (0–1 = first two articles,
+     * 2 = first ad seat, then 5/9/14/19). Exactly five seats; not every-N.
      */
-    public static final int[] FIXED_AD_POSITIONS = {1, 5, 9, 14, 19};
+    public static final int[] FIXED_AD_POSITIONS = {2, 5, 9, 14, 19};
 
     /**
      * @deprecated Seats use {@link #FIXED_AD_POSITIONS}. Kept for splash/prefs
@@ -179,6 +179,43 @@ public final class FeedAdConfig {
     /** First fixed seat (template ads_data / empty-page fallback). */
     public static int firstFixedAdPosition() {
         return FIXED_AD_POSITIONS[0];
+    }
+
+    /** Pool / telemetry key for a fixed ad list index (v613: index matches reqPos). */
+    public static int seatReqPositionForListIndex(int listIndex) {
+        return listIndex;
+    }
+
+    public static int firstSeatReqPosition() {
+        return seatReqPositionForListIndex(FIXED_AD_POSITIONS[0]);
+    }
+
+    public static int nextSeatReqPositionForListIndex(int listIndex) {
+        return seatReqPositionForListIndex(nextFixedAdPosition(listIndex));
+    }
+
+    public static boolean isValidFeedNativeUnitId(@Nullable String unitId) {
+        if (TextUtils.isEmpty(unitId)) {
+            return false;
+        }
+        String t = unitId.trim();
+        return t.startsWith("ca-app-pub-")
+                && t.contains("/")
+                && !t.contains("3940256099942544")
+                && !t.contains("~");
+    }
+
+    public static boolean isPlausibleFeedNativeUnitId(@Nullable String unitId) {
+        return isValidFeedNativeUnitId(unitId);
+    }
+
+    @NonNull
+    public static String resolveLoadUnitId(
+            @Nullable Context context, @Nullable String candidate) {
+        if (isValidFeedNativeUnitId(candidate)) {
+            return candidate.trim();
+        }
+        return getUnitId(context);
     }
 
     /**

@@ -31,6 +31,10 @@ public final class FeedVideoPlayerConfig {
     public static final String MODE_PLAYSTORE = "playstore";
     public static final String MODE_CLASSIC_ALIAS = "classic";
 
+    /**
+     * Shipped Play Store (origin/main) used {@link #MODE_CURRENT} + {@code player_custom_ui}
+     * until server {@code feed_video_player} overrides. {@code playstore} selects classic XML.
+     */
     public static final String DEFAULT_MODE = MODE_CURRENT;
 
     private FeedVideoPlayerConfig() {}

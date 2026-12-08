@@ -7,6 +7,7 @@ import android.widget.TextView;
 
 import androidx.core.content.res.ResourcesCompat;
 
+import com.anyNews.anynews.Application.AppController;
 import com.anyNews.anynews.R;
 
 public class AppLanguagesFonts {
@@ -24,16 +25,33 @@ public class AppLanguagesFonts {
         return appLanguagesFonts;
     }
 
+    private static Context fontContext() {
+        if (context != null) {
+            return context;
+        }
+        AppController app = AppController.getInstance();
+        return app != null ? app.getApplicationContext() : null;
+    }
+
+    private static Typeface loadFont(int fontRes) {
+        Context c = fontContext();
+        if (c == null) {
+            return Typeface.DEFAULT;
+        }
+        Typeface tf = ResourcesCompat.getFont(c, fontRes);
+        return tf != null ? tf : Typeface.DEFAULT;
+    }
+
     public static Typeface getTeluguFont() {
-        return ResourcesCompat.getFont(context, R.font.sreekrushnadevaraya_regular);
+        return loadFont(R.font.sreekrushnadevaraya_regular);
     }
 
     public static Typeface getTamilLanguage() {
-        return ResourcesCompat.getFont(context, R.font.mallannaregular);
+        return loadFont(R.font.mallannaregular);
     }
 
     public static Typeface getEnglisLanguage() {
-        return ResourcesCompat.getFont(context, R.font.mallannaregular);
+        return loadFont(R.font.mallannaregular);
     }
 
     public static void setTypeFace(TextView view) {

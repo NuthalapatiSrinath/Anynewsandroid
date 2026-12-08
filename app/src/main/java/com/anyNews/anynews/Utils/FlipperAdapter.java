@@ -137,6 +137,8 @@ import com.anyNews.anynews.interfaces.ScreenShott;
 import com.anyNews.anynews.interfaces.ShareInterfaceListener;
 import com.anyNews.anynews.interfaces.SharePostToWhatsApp;
 import com.bumptech.glide.Glide;
+import com.bumptech.glide.load.engine.DiskCacheStrategy;
+import com.bumptech.glide.request.RequestOptions;
 import com.bumptech.glide.request.target.CustomTarget;
 import com.bumptech.glide.request.target.SimpleTarget;
 import com.bumptech.glide.request.transition.Transition;
@@ -599,8 +601,42 @@ public class FlipperAdapter extends BaseAdapter implements YouTubePlayer.OnIniti
 
     private boolean userPausedVideoAutoplay;
 
+    /**
+     * After Exo {@code prepare()}, brief delay before {@code play()} so the settle
+     * feels intentional. Pairs with {@code HomePage.VIDEO_AUTOPLAY_START_DELAY_MS} (~320ms).
+     */
+    private static final long FEED_VIDEO_PLAY_DEFER_MS = 220L;
+    private static final int FEED_VIDEO_POSTER_MAX_PX = 480;
+    private static final Handler FEED_VIDEO_DEFER_HANDLER = new Handler(Looper.getMainLooper());
+    @Nullable private static Runnable sFeedVideoDeferredPlayRunnable;
+
     public void clearUserPausedVideoAutoplay() {
         userPausedVideoAutoplay = false;
+    }
+
+    private static void cancelFeedVideoDeferredPlay() {
+        if (sFeedVideoDeferredPlayRunnable != null) {
+            FEED_VIDEO_DEFER_HANDLER.removeCallbacks(sFeedVideoDeferredPlayRunnable);
+            sFeedVideoDeferredPlayRunnable = null;
+        }
+    }
+
+    private void scheduleFeedVideoDeferredPlay(
+            @NonNull final ExoPlayer player, @NonNull final PlayerView playerView) {
+        cancelFeedVideoDeferredPlay();
+        player.setPlayWhenReady(false);
+        sFeedVideoDeferredPlayRunnable = () -> {
+            sFeedVideoDeferredPlayRunnable = null;
+            if (exoPlayer != player || playerView.getPlayer() != player) {
+                return;
+            }
+            player.setPlayWhenReady(true);
+            try {
+                player.play();
+            } catch (Exception ignored) {
+            }
+        };
+        FEED_VIDEO_DEFER_HANDLER.postDelayed(sFeedVideoDeferredPlayRunnable, FEED_VIDEO_PLAY_DEFER_MS);
     }
 
     public void tryAutoplaySettledExoVideo(int settlePos, View page) {
@@ -711,22 +747,61 @@ public class FlipperAdapter extends BaseAdapter implements YouTubePlayer.OnIniti
         return null;
     }
 
-  private boolean paintGoogleNativeOnAdsScreen(
-            @NonNull View adsScreenRoot, int listIndex, @NonNull NativeAd ad) {
-        FrameLayout fl_adplaceholder = adsScreenRoot.findViewById(R.id.fl_adplaceholder);
-        if (fl_adplaceholder == null) {
+    private static int nativeAdIdentity(@NonNull NativeAd ad) {
+        return System.identityHashCode(ad);
+    }
+
+    /** Same pooled creative already bound on this ads_screen seat — skip teardown/rebind. */
+    private static boolean adsScreenPlaceholderShowsNative(
+            @NonNull FrameLayout placeholder, @NonNull NativeAd ad, int feedIndex) {
+        if (placeholder.getVisibility() != VISIBLE || placeholder.getChildCount() <= 0) {
             return false;
         }
-        if (fl_adplaceholder.getChildCount() > 0) {
-            View existing = fl_adplaceholder.getChildAt(0);
+        Object paintedId = placeholder.getTag(R.id.tag_ad_painted_native_id);
+        Object seatIdx = placeholder.getTag(R.id.tag_ad_seat_feed_index);
+        if (!(paintedId instanceof Integer)
+                || ((Integer) paintedId) != nativeAdIdentity(ad)) {
+            return false;
+        }
+        if (seatIdx instanceof Integer && ((Integer) seatIdx) != feedIndex) {
+            return false;
+        }
+        return placeholder.getChildAt(0) instanceof NativeAdView;
+    }
+
+    private static void clearAdsScreenNativePlaceholder(@NonNull FrameLayout placeholder) {
+        if (placeholder.getChildCount() > 0) {
+            View existing = placeholder.getChildAt(0);
             if (existing instanceof NativeAdView) {
                 try {
                     ((NativeAdView) existing).setNativeAd(null);
                 } catch (Exception ignored) {
                 }
             }
-            fl_adplaceholder.removeAllViews();
+            placeholder.removeAllViews();
         }
+        placeholder.setTag(R.id.tag_ad_painted_native_id, null);
+        placeholder.setTag(R.id.tag_ad_seat_feed_index, null);
+        placeholder.setVisibility(View.INVISIBLE);
+        placeholder.setBackground(null);
+    }
+
+    private static void markAdsScreenNativePlaceholderPainted(
+            @NonNull FrameLayout placeholder, @NonNull NativeAd ad, int feedIndex) {
+        placeholder.setTag(R.id.tag_ad_painted_native_id, nativeAdIdentity(ad));
+        placeholder.setTag(R.id.tag_ad_seat_feed_index, feedIndex);
+    }
+
+  private boolean paintGoogleNativeOnAdsScreen(
+            @NonNull View adsScreenRoot, int listIndex, @NonNull NativeAd ad) {
+        FrameLayout fl_adplaceholder = adsScreenRoot.findViewById(R.id.fl_adplaceholder);
+        if (fl_adplaceholder == null) {
+            return false;
+        }
+        if (adsScreenPlaceholderShowsNative(fl_adplaceholder, ad, listIndex)) {
+            return true;
+        }
+        clearAdsScreenNativePlaceholder(fl_adplaceholder);
         ModelClass.Datum seat = list.get(listIndex);
         String viewType =
                 seat.getAd_view_type() != null ? seat.getAd_view_type() : "";
@@ -743,14 +818,18 @@ public class FlipperAdapter extends BaseAdapter implements YouTubePlayer.OnIniti
                     LayoutInflater.from(context)
                             .inflate(R.layout.anynews_ad_medium_template_view, null);
         }
-        fl_adplaceholder.setVisibility(View.INVISIBLE);
-        fl_adplaceholder.setBackground(null);
         if (fromView == 1) {
             displayGoogleMediumNativeAd(fl_adplaceholder, ad, myView, adsScreenRoot);
         } else {
             displayGoogleNativeAd(fl_adplaceholder, ad, myView, adsScreenRoot);
         }
-        return fl_adplaceholder.getVisibility() == View.VISIBLE && fl_adplaceholder.getChildCount() > 0;
+        boolean painted =
+                fl_adplaceholder.getVisibility() == View.VISIBLE
+                        && fl_adplaceholder.getChildCount() > 0;
+        if (painted) {
+            markAdsScreenNativePlaceholderPainted(fl_adplaceholder, ad, listIndex);
+        }
+        return painted;
     }
 
     /** Defer full recycle while the user is mid-flip (pagination / like / ad paint). */
@@ -1054,8 +1133,8 @@ public class FlipperAdapter extends BaseAdapter implements YouTubePlayer.OnIniti
         String link =
                 ShareOutboundHelper.resolveHttpsShareLink(
                         context, post.getShareLink(), post.getPostId());
-        return ShareOutboundHelper.formatCaption(
-                safeBylineText(post.getTitle()), null, link, post.getPostId());
+        return ShareOutboundHelper.formatOutboundCaption(
+                context, safeBylineText(post.getTitle()), null, link, post.getPostId());
     }
 
     private void bindWriterStripIdentity(
@@ -1200,6 +1279,10 @@ public class FlipperAdapter extends BaseAdapter implements YouTubePlayer.OnIniti
         item.setLikeStatus(newStatus);
         item.setLikes(likes);
 
+        long sub = item.getSubPostId() != null && item.getSubPostId() > 0 ? item.getSubPostId() : 1L;
+        LocalEngagementStore.rememberLike(
+                getApplicationContext(), item.getPostId(), sub, newStatus, likes);
+
         showLog("LIKE_DEBUG pos=" + position + " oldStatus=" + oldStatus + " newStatus=" + newStatus
                 + " newLikes=" + likes + " hadVisible=" + hadVisibleCount);
 
@@ -1253,6 +1336,19 @@ public class FlipperAdapter extends BaseAdapter implements YouTubePlayer.OnIniti
         if (idx < 0) return;
         list.get(idx).setShares(serverShares);
         applyShareCountToVisibleViews(postId, serverShares);
+    }
+
+    /** Optimistic +1 for share totals (half posts use {@link #Share_Count_Value}). */
+    private void optimisticShareCountBump(long postId) {
+        int postIndex = findPostIndex(postId);
+        if (postIndex < 0) return;
+        ModelClass.Datum item = list.get(postIndex);
+        int shares = item.getShares() != null ? item.getShares() : 0;
+        item.setShares(shares + 1);
+        try {
+            applyShareCountToVisibleViews(postId, item.getShares());
+        } catch (Exception ignored) {
+        }
     }
 
     @Override
@@ -2737,10 +2833,8 @@ public class FlipperAdapter extends BaseAdapter implements YouTubePlayer.OnIniti
                                 layoutParent.getLayoutParams().height =
                                         ViewGroup.LayoutParams.MATCH_PARENT;
                             }
-                            final FrameLayout fl_adplaceholder = convertView.findViewById(R.id.fl_adplaceholder);
-                            fl_adplaceholder.setVisibility(View.INVISIBLE);
-                            fl_adplaceholder.setBackground(null);
-                            fl_adplaceholder.removeAllViews();
+                            final FrameLayout fl_adplaceholder =
+                                    convertView.findViewById(R.id.fl_adplaceholder);
                             bindAdsScreenCompanion(convertView, position);
                             adapterCallback.closeBottomStrip(true);
                             String seatAdCode = list.get(position).getAd_code();
@@ -2756,6 +2850,7 @@ public class FlipperAdapter extends BaseAdapter implements YouTubePlayer.OnIniti
                                             + " reqPos=" + reqPosKey);
                                 }
                             } else {
+                                clearAdsScreenNativePlaceholder(fl_adplaceholder);
                                 Log.d("AnyNewsFlipAd", "getView google no-fill listIndex="
                                         + position + " reqPos=" + reqPosKey);
                                 showLog("ads_screen: native no-fill — Way2 chrome only");
@@ -4030,7 +4125,7 @@ public class FlipperAdapter extends BaseAdapter implements YouTubePlayer.OnIniti
             }
             FrameLayout placeholder = convertView.findViewById(R.id.fl_adplaceholder);
             if (placeholder != null) {
-                placeholder.removeAllViews();
+                clearAdsScreenNativePlaceholder(placeholder);
                 placeholder.setVisibility(GONE);
             }
             LinearLayout topFlash = convertView.findViewById(R.id.ad_top_flash_slots);
@@ -4985,8 +5080,7 @@ public class FlipperAdapter extends BaseAdapter implements YouTubePlayer.OnIniti
         String appLink = "https://com.anyNews.anynews/";
 
         String mInvitationUrl = list.get(position).getShareLink();
-        String msg = list.get(position).getTitle() + " "
-                + mInvitationUrl;
+        String msg = articleShareCaption(list.get(position));
         countDownTimer = new CountDownTimer(2, 2) {
 
             public void onTick(long millisUntilFinished) {
@@ -5048,8 +5142,7 @@ public class FlipperAdapter extends BaseAdapter implements YouTubePlayer.OnIniti
         imageViewShare.setVisibility(GONE);
 
         String mInvitationUrl = list.get(position).getShareLink();
-        String msg = list.get(position).getTitle() + " "
-                + mInvitationUrl;
+        String msg = articleShareCaption(list.get(position));
         countDownTimer = new CountDownTimer(2, 2) {
 
             public void onTick(long millisUntilFinished) {
@@ -5311,7 +5404,7 @@ public class FlipperAdapter extends BaseAdapter implements YouTubePlayer.OnIniti
         imageViewShareAll.setImageResource(R.drawable.ic_share_all);
 
         textViewSinglePage.setText("Share Article");
-        hideShareVideoOptionInBottomSheet(convertView);
+        textViewAllPage.setText("Share Video");
 
         //imageGallaryHolder.galleryLayout.setLayerType(View.LAYER_TYPE_NONE,null);
 
@@ -5326,6 +5419,10 @@ public class FlipperAdapter extends BaseAdapter implements YouTubePlayer.OnIniti
 
         relativeLayoutShareOpt.setVisibility(GONE);
         imageViewShareClose.setOnClickListener(view -> relativeLayoutShareOpt.setVisibility(GONE));
+        textViewAllPage.setOnClickListener(view -> {
+            relativeLayoutShareOpt.setVisibility(GONE);
+            shareVideoDirect(position, VideoShareHelper.ShareMode.GENERAL);
+        });
         textViewSinglePage.setOnClickListener(view -> {
             relativeLayoutShareOpt.setVisibility(GONE);
             shareYoutubePlayerFullVideoShare(position,0,newFullImageView1,youTubePlayerView,layoutYoutubeFullView,imageViewYoutubePlayVideo,fullVideoNewYoutubeViewHolder.side_menu);
@@ -5339,7 +5436,7 @@ public class FlipperAdapter extends BaseAdapter implements YouTubePlayer.OnIniti
     public void shareYoutubePlayerFullVideoShare(int position, int from, ImageView newFullImageView1, YouTubePlayerView youTubePlayerView, RelativeLayout layoutYoutubeFullView, ImageView imageViewYoutubePlayVideo, LinearLayout side_menu) {
 
         String mInvitationUrl = list.get(position).getShareLink();
-        String msg = list.get(position).getTitle() + " " + mInvitationUrl;
+        String msg = articleShareCaption(list.get(position));
         side_menu.setVisibility(View.INVISIBLE);
         youTubePlayerView.setVisibility(GONE);
         newFullImageView1.setVisibility(VISIBLE);
@@ -5462,8 +5559,23 @@ public class FlipperAdapter extends BaseAdapter implements YouTubePlayer.OnIniti
                 && exoPlayer.getPlaybackState() != Player.STATE_IDLE;
         if (fullExoLive) {
             simpleExoPlayerViewFull.setVisibility(View.VISIBLE);
-            thaumbnail_for_video.setVisibility(View.GONE);
             imageViewExoVideoPlayVideo.setVisibility(View.GONE);
+            boolean frameShowing = exoPlayer.getPlaybackState() == Player.STATE_READY;
+            applyLeanExoOverlayState(
+                    exoPlayer.getPlaybackState(),
+                    true,
+                    thaumbnail_for_video,
+                    imageViewExoVideoPlayVideo,
+                    progress_bar_for_video,
+                    simpleExoPlayerViewFull,
+                    frameShowing);
+            if (!frameShowing) {
+                bindFeedVideoIdlePoster(thaumbnail_for_video, null, list.get(position));
+                thaumbnail_for_video.bringToFront();
+                if (progress_bar_for_video != null) {
+                    progress_bar_for_video.bringToFront();
+                }
+            }
             updateLeanExoCenterControlIcons(simpleExoPlayerViewFull, true);
         } else {
             Player attachedFull = simpleExoPlayerViewFull.getPlayer();
@@ -5536,9 +5648,16 @@ public class FlipperAdapter extends BaseAdapter implements YouTubePlayer.OnIniti
                         && exoPlayer.getPlaybackState() != Player.STATE_ENDED
                         && exoPlayer.getPlaybackState() != Player.STATE_IDLE) {
                     imageViewExoVideoPlayVideo.setVisibility(View.GONE);
-                    thaumbnail_for_video.setVisibility(View.GONE);
-                    progress_bar_for_video.setVisibility(View.GONE);
                     simpleExoPlayerViewFull.setVisibility(View.VISIBLE);
+                    boolean frameReady = exoPlayer.getPlaybackState() == Player.STATE_READY;
+                    applyLeanExoOverlayState(
+                            exoPlayer.getPlaybackState(),
+                            true,
+                            thaumbnail_for_video,
+                            imageViewExoVideoPlayVideo,
+                            progress_bar_for_video,
+                            simpleExoPlayerViewFull,
+                            frameReady);
                     exoPlayer.setPlayWhenReady(true);
                     try {
                         exoPlayer.play();
@@ -5557,6 +5676,11 @@ public class FlipperAdapter extends BaseAdapter implements YouTubePlayer.OnIniti
                 bindFeedVideoIdlePoster(thaumbnail_for_video, null, list.get(position));
                 imageViewExoVideoPlayVideo.setVisibility(View.GONE);
                 simpleExoPlayerViewFull.setVisibility(View.VISIBLE);
+                thaumbnail_for_video.bringToFront();
+                if (progress_bar_for_video != null) {
+                    progress_bar_for_video.bringToFront();
+                }
+                cancelFeedVideoDeferredPlay();
                 if (exoPlayer != null) {
                     exoPlayer.setPlayWhenReady(false);
                     exoPlayer.stop();
@@ -5567,27 +5691,39 @@ public class FlipperAdapter extends BaseAdapter implements YouTubePlayer.OnIniti
                 simpleExoPlayerViewFull.setPlayer(exoPlayer);
                 simpleExoPlayerViewFull.setResizeMode(RESIZE_MODE_FIT);
                 prepareFeedExoPlayer(exoPlayer, videoUrl);
-                exoPlayer.setPlayWhenReady(true);
+                scheduleFeedVideoDeferredPlay(exoPlayer, simpleExoPlayerViewFull);
                 full_videoViewHolder.side_menu = finalConvertViewFull.findViewById(R.id.video_side_menu);
                 if (full_videoViewHolder.side_menu != null) {
                     full_videoViewHolder.side_menu.setVisibility(View.INVISIBLE);
                 }
                 wireLeanExoChrome(simpleExoPlayerViewFull, finalConvertViewFull);
+                Player.Listener feedOverlay = attachFeedExoPlayOverlayListener(
+                        simpleExoPlayerViewFull,
+                        thaumbnail_for_video,
+                        imageViewExoVideoPlayVideo,
+                        progress_bar_for_video);
+                applyLeanExoOverlayState(
+                        Player.STATE_BUFFERING,
+                        true,
+                        thaumbnail_for_video,
+                        imageViewExoVideoPlayVideo,
+                        progress_bar_for_video,
+                        simpleExoPlayerViewFull,
+                        false);
                 exoPlayer.addListener(new Player.Listener() {
                     @Override
+                    public void onRenderedFirstFrame() {
+                        feedOverlay.onRenderedFirstFrame();
+                    }
+
+                    @Override
                     public void onPlaybackStateChanged(int playbackState) {
+                        feedOverlay.onPlaybackStateChanged(playbackState);
                         if (exoPlayer == null) {
                             return;
                         }
                         boolean playWhenReady = exoPlayer.getPlayWhenReady();
                         showLog("onPlayerStateChanged full::" + playWhenReady + " state=" + playbackState);
-                        applyLeanExoOverlayState(
-                                playbackState,
-                                playWhenReady,
-                                thaumbnail_for_video,
-                                imageViewExoVideoPlayVideo,
-                                progress_bar_for_video,
-                                simpleExoPlayerViewFull);
                         LinearLayout sideMenu = finalConvertViewFull.findViewById(R.id.video_side_menu);
                         if (playbackState == Player.STATE_ENDED
                                 || (!playWhenReady && playbackState != Player.STATE_BUFFERING)) {
@@ -5659,7 +5795,7 @@ public class FlipperAdapter extends BaseAdapter implements YouTubePlayer.OnIniti
         imageViewShareSingle.setImageResource(R.drawable.ic_share_download);
         imageViewShareAll.setImageResource(R.drawable.ic_share_all);
         textViewSinglePage.setText("Share Article");
-        hideShareVideoOptionInBottomSheet(convertView);
+        textViewAllPage.setText("Share Video");
 
         //imageGallaryHolder.galleryLayout.setLayerType(View.LAYER_TYPE_NONE,null);
 
@@ -5674,6 +5810,10 @@ public class FlipperAdapter extends BaseAdapter implements YouTubePlayer.OnIniti
 
         relativeLayoutShareOpt.setVisibility(GONE);
         imageViewShareClose.setOnClickListener(view -> relativeLayoutShareOpt.setVisibility(GONE));
+        textViewAllPage.setOnClickListener(view -> {
+            relativeLayoutShareOpt.setVisibility(GONE);
+            shareVideoDirect(position, VideoShareHelper.ShareMode.GENERAL);
+        });
         textViewSinglePage.setOnClickListener(view -> {
             relativeLayoutShareOpt.setVisibility(GONE);
                 shareExoPlayerFullVideoShare(position,0,thaumbnail_for_video,exo_play_layout,imageViewExoVideoPlayVideo,simpleExoPlayerViewFull);
@@ -5684,7 +5824,7 @@ public class FlipperAdapter extends BaseAdapter implements YouTubePlayer.OnIniti
 
     public void shareExoPlayerFullVideoShare(int position, int from, ImageView thaumbnail_for_video, RelativeLayout exo_play_layout, ImageView imageViewExoVideoPlayVideo, PlayerView simpleExoPlayerViewFull) {
         String mInvitationUrl = list.get(position).getShareLink();
-        String msg = list.get(position).getTitle() + " " + mInvitationUrl;
+        String msg = articleShareCaption(list.get(position));
         simpleExoPlayerViewFull.setVisibility(GONE);
         thaumbnail_for_video.setVisibility(VISIBLE);
         imageViewExoVideoPlayVideo.setVisibility(VISIBLE);
@@ -5906,6 +6046,8 @@ public class FlipperAdapter extends BaseAdapter implements YouTubePlayer.OnIniti
                     }
 
                     public void onFinish() {
+                        final long sharePostId = list.get(position).getPostId();
+                        optimisticShareCountBump(sharePostId);
 
                         Intent intent = new Intent(Intent.ACTION_SEND);
                         intent.setType("text/plain");
@@ -5916,7 +6058,7 @@ public class FlipperAdapter extends BaseAdapter implements YouTubePlayer.OnIniti
 
                         /*    data for update perticular article share     */
 
-                        JsonObject otp = set_count_request("share", list.get(position).getPostId());
+                        JsonObject otp = set_count_request("share", sharePostId);
 
                         APIService apiService = RestApiClient.getClient().create(APIService.class);
                         Call<EncreptionRequest> apiResponse = apiService.update_post_count("v3", otp);
@@ -5935,9 +6077,16 @@ public class FlipperAdapter extends BaseAdapter implements YouTubePlayer.OnIniti
                                 LikeDownloadRespouse likeDownloadRespouse = gsonObj.fromJson(encrpt_data, LikeDownloadRespouse.class);
 
                                 if (likeDownloadRespouse.getSuccess()) {
+                                    reconcileShareCountFromServer(
+                                            sharePostId, likeDownloadRespouse.getShares());
 
                                     try {
-                                        String msg = list.get(position).getTitle() + " " + likeDownloadRespouse.getShareLink();
+                                        String msg = ShareOutboundHelper.formatOutboundCaption(
+                                                context,
+                                                safeBylineText(list.get(position).getTitle()),
+                                                null,
+                                                likeDownloadRespouse.getShareLink(),
+                                                list.get(position).getPostId());
                                         showLog("ShareLinkAdapter"+ likeDownloadRespouse.getShareLink());
                                         intent.putExtra(Intent.EXTRA_SUBJECT, likeDownloadRespouse.getShareLink());
                                         intent.putExtra(Intent.EXTRA_TEXT, msg);
@@ -5998,6 +6147,8 @@ public class FlipperAdapter extends BaseAdapter implements YouTubePlayer.OnIniti
             }
 
             public void onFinish() {
+                final long sharePostId = list.get(position).getPostId();
+                optimisticShareCountBump(sharePostId);
 
                 Intent intent = new Intent(Intent.ACTION_SEND);
                 intent.setType("text/plain");
@@ -6007,7 +6158,7 @@ public class FlipperAdapter extends BaseAdapter implements YouTubePlayer.OnIniti
                 Bitmap b = ScreenShott.getInstance().takeScreenShotOfView(fullImageActivity.full_image_view_details);
 
 
-                JsonObject otp = set_count_request("share", list.get(position).getPostId());
+                JsonObject otp = set_count_request("share", sharePostId);
 
                 APIService apiService = RestApiClient.getClient().create(APIService.class);
                 Call<EncreptionRequest> apiResponse = apiService.update_post_count("v3", otp);
@@ -6025,12 +6176,15 @@ public class FlipperAdapter extends BaseAdapter implements YouTubePlayer.OnIniti
                         LikeDownloadRespouse likeDownloadRespouse = gsonObj.fromJson(encrpt_data, LikeDownloadRespouse.class);
 
                         if (likeDownloadRespouse.getSuccess()) {
-                            //String shareLink = likeDownloadRespouse.getShareLink();
-                            //showLog("ShareLink",""+shareLink);
-//                            intent.putExtra(Intent.EXTRA_SUBJECT, likeDownloadRespouse.getShareLink());
-//                            intent.putExtra(Intent.EXTRA_TEXT, likeDownloadRespouse.getShareLink());
+                            reconcileShareCountFromServer(
+                                    sharePostId, likeDownloadRespouse.getShares());
 
-                            String msg = list.get(position).getTitle() + " " + likeDownloadRespouse.getShareLink();
+                            String msg = ShareOutboundHelper.formatOutboundCaption(
+                                    context,
+                                    safeBylineText(list.get(position).getTitle()),
+                                    null,
+                                    likeDownloadRespouse.getShareLink(),
+                                    list.get(position).getPostId());
                             showLog("ShareLinkAdapter"+ likeDownloadRespouse.getShareLink());
                             showLog("ShareLinkAdapter"+ msg);
                             intent.putExtra(Intent.EXTRA_SUBJECT, likeDownloadRespouse.getShareLink());
@@ -6979,8 +7133,23 @@ public class FlipperAdapter extends BaseAdapter implements YouTubePlayer.OnIniti
                 && exoPlayer.getPlaybackState() != Player.STATE_IDLE;
         if (halfExoLive) {
             simpleExoPlayerView.setVisibility(View.VISIBLE);
-            thaumbnail_for_video.setVisibility(View.GONE);
             imageViewExoVideoPlayVideo.setVisibility(View.GONE);
+            boolean frameShowing = exoPlayer.getPlaybackState() == Player.STATE_READY;
+            applyLeanExoOverlayState(
+                    exoPlayer.getPlaybackState(),
+                    true,
+                    thaumbnail_for_video,
+                    imageViewExoVideoPlayVideo,
+                    progress_bar_for_video,
+                    simpleExoPlayerView,
+                    frameShowing);
+            if (!frameShowing) {
+                bindFeedVideoIdlePoster(thaumbnail_for_video, null, list.get(position));
+                thaumbnail_for_video.bringToFront();
+                if (progress_bar_for_video != null) {
+                    progress_bar_for_video.bringToFront();
+                }
+            }
             updateLeanExoCenterControlIcons(simpleExoPlayerView, true);
         } else {
             Player attachedHalf = simpleExoPlayerView.getPlayer();
@@ -7052,9 +7221,16 @@ public class FlipperAdapter extends BaseAdapter implements YouTubePlayer.OnIniti
                         && exoPlayer.getPlaybackState() != Player.STATE_ENDED
                         && exoPlayer.getPlaybackState() != Player.STATE_IDLE) {
                     imageViewExoVideoPlayVideo.setVisibility(View.GONE);
-                    thaumbnail_for_video.setVisibility(View.GONE);
-                    progress_bar_for_video.setVisibility(View.GONE);
                     simpleExoPlayerView.setVisibility(View.VISIBLE);
+                    boolean frameReady = exoPlayer.getPlaybackState() == Player.STATE_READY;
+                    applyLeanExoOverlayState(
+                            exoPlayer.getPlaybackState(),
+                            true,
+                            thaumbnail_for_video,
+                            imageViewExoVideoPlayVideo,
+                            progress_bar_for_video,
+                            simpleExoPlayerView,
+                            frameReady);
                     exoPlayer.setPlayWhenReady(true);
                     try {
                         exoPlayer.play();
@@ -7069,6 +7245,11 @@ public class FlipperAdapter extends BaseAdapter implements YouTubePlayer.OnIniti
                 bindFeedVideoIdlePoster(thaumbnail_for_video, null, list.get(position));
                 imageViewExoVideoPlayVideo.setVisibility(View.GONE);
                 simpleExoPlayerView.setVisibility(View.VISIBLE);
+                thaumbnail_for_video.bringToFront();
+                if (progress_bar_for_video != null) {
+                    progress_bar_for_video.bringToFront();
+                }
+                cancelFeedVideoDeferredPlay();
                 if (exoPlayer != null) {
                     exoPlayer.setPlayWhenReady(false);
                     exoPlayer.stop();
@@ -7080,25 +7261,21 @@ public class FlipperAdapter extends BaseAdapter implements YouTubePlayer.OnIniti
                 simpleExoPlayerView.setResizeMode(RESIZE_MODE_FIT);
                 showLog("Video URL:" + videoUrl);
                 prepareFeedExoPlayer(exoPlayer, videoUrl);
-                exoPlayer.setPlayWhenReady(true);
+                scheduleFeedVideoDeferredPlay(exoPlayer, simpleExoPlayerView);
                 wireLeanExoChrome(simpleExoPlayerView, null);
-                exoPlayer.addListener(new Player.Listener() {
-                    @Override
-                    public void onPlaybackStateChanged(int playbackState) {
-                        if (exoPlayer == null) {
-                            return;
-                        }
-                        boolean playWhenReady = exoPlayer.getPlayWhenReady();
-                        showLog("onPlayerStateChanged half::" + playWhenReady + " state=" + playbackState);
-                        applyLeanExoOverlayState(
-                                playbackState,
-                                playWhenReady,
-                                thaumbnail_for_video,
-                                imageViewExoVideoPlayVideo,
-                                progress_bar_for_video,
-                                simpleExoPlayerView);
-                    }
-                });
+                exoPlayer.addListener(attachFeedExoPlayOverlayListener(
+                        simpleExoPlayerView,
+                        thaumbnail_for_video,
+                        imageViewExoVideoPlayVideo,
+                        progress_bar_for_video));
+                applyLeanExoOverlayState(
+                        Player.STATE_BUFFERING,
+                        true,
+                        thaumbnail_for_video,
+                        imageViewExoVideoPlayVideo,
+                        progress_bar_for_video,
+                        simpleExoPlayerView,
+                        false);
             }
         };
         imageViewExoVideoPlayVideo.setOnClickListener(halfExoPlayClick);
@@ -8491,17 +8668,7 @@ public class FlipperAdapter extends BaseAdapter implements YouTubePlayer.OnIniti
             property = "whatsapp_share";
         }
 
-        int postIndex = findPostIndex(post_id);
-        if (postIndex >= 0) {
-            ModelClass.Datum item = list.get(postIndex);
-            // Half-row WhatsApp chip shows the same total as half_share_count.
-            int shares = item.getShares() != null ? item.getShares() : 0;
-            item.setShares(shares + 1);
-            try {
-                applyShareCountToVisibleViews(post_id, item.getShares());
-            } catch (Exception ignored) {
-            }
-        }
+        optimisticShareCountBump(post_id);
 
         JsonObject jsonObject = new JsonObject();
         jsonObject.addProperty("draft_id", SharedPrefsData.getInt(context, Constants.DraftID, Constants.PREF_NAME));
@@ -9146,6 +9313,9 @@ public class FlipperAdapter extends BaseAdapter implements YouTubePlayer.OnIniti
             String safe = StatusVideoMedia.ensureHttps(videoUrl.trim());
             player.setMediaItem(MediaItem.fromUri(Uri.parse(safe)));
             player.prepare();
+            if (context != null && StatusVideoMedia.isProgressiveFileUrl(safe)) {
+                VideoShareHelper.prefetchVideo(context, safe);
+            }
         } catch (Exception e) {
             showLog("prepareFeedExoPlayer: " + e.getMessage());
         }
@@ -9179,8 +9349,9 @@ public class FlipperAdapter extends BaseAdapter implements YouTubePlayer.OnIniti
     }
 
     /**
-     * Half/full Exo + YouTube idle: Glide poster from thumb URLs only (never HLS/mp4 streams).
-     * YouTube maxres → hqdefault; HLS-only uses server {@code images[0]} via {@link StatusVideoMedia}.
+     * Half/full Exo + YouTube idle poster. Static thumbs first; progressive mp4/webm uses
+     * Glide {@code frame(1_000_000L)} (same as {@link com.anyNews.anynews.Activities.StatusVideosActivity}).
+     * HLS without a still uses gray placeholder — never {@code frame()} on m3u8.
      */
     private void bindFeedVideoIdlePoster(
             @Nullable ImageView poster,
@@ -9208,28 +9379,68 @@ public class FlipperAdapter extends BaseAdapter implements YouTubePlayer.OnIniti
             }
         }
 
+        if (!TextUtils.isEmpty(posterUrl)) {
+            Object urlTag = poster.getTag(R.id.tag_feed_video_poster_url);
+            if (posterUrl.equals(urlTag) && poster.getDrawable() != null) {
+                if (centerPlay != null) {
+                    centerPlay.setImageResource(R.drawable.ic_way2_play_circle);
+                    centerPlay.setVisibility(View.VISIBLE);
+                }
+                return;
+            }
+            poster.setTag(R.id.tag_feed_video_poster_url, posterUrl);
+        } else {
+            poster.setTag(R.id.tag_feed_video_poster_url, null);
+        }
+
+        if (isValidContextForGlide(context)) {
+            try {
+                Glide.with(context).clear(poster);
+            } catch (Exception ignored) {
+            }
+        }
         if (!TextUtils.isEmpty(posterUrl) && isValidContextForGlide(context)) {
             try {
+                final String loadUrl = posterUrl;
+                final boolean framePoster = StatusVideoMedia.isProgressiveVideoPosterUrl(loadUrl);
+                int thumbW = screenWidth > 0 ? screenWidth : displayMetrics.widthPixels;
+                int thumbH = layoutHeight > 0 ? layoutHeight : thumbW;
+                if (thumbW > FEED_VIDEO_POSTER_MAX_PX) {
+                    thumbH = (int) ((float) thumbH * FEED_VIDEO_POSTER_MAX_PX / thumbW);
+                    thumbW = FEED_VIDEO_POSTER_MAX_PX;
+                }
+                if (thumbH > FEED_VIDEO_POSTER_MAX_PX) {
+                    thumbW = (int) ((float) thumbW * FEED_VIDEO_POSTER_MAX_PX / thumbH);
+                    thumbH = FEED_VIDEO_POSTER_MAX_PX;
+                }
                 com.bumptech.glide.RequestBuilder<android.graphics.drawable.Drawable> req =
                         Glide.with(context)
-                                .load(posterUrl)
+                                .load(loadUrl)
                                 .centerCrop()
-                                .placeholder(R.color.image_placeholder);
-                if (!TextUtils.isEmpty(hqFallback) && !hqFallback.equals(posterUrl)) {
+                                .placeholder(R.color.image_placeholder)
+                                .error(R.color.image_placeholder)
+                                .diskCacheStrategy(DiskCacheStrategy.AUTOMATIC)
+                                .dontAnimate();
+                if (thumbW > 0 && thumbH > 0) {
+                    req = req.override(thumbW, thumbH);
+                }
+                if (framePoster) {
+                    req = req.apply(new RequestOptions().frame(1_000_000L));
+                }
+                if (!TextUtils.isEmpty(hqFallback) && !hqFallback.equals(loadUrl)) {
                     req = req.error(
                             Glide.with(context)
                                     .load(hqFallback)
                                     .centerCrop()
-                                    .placeholder(R.color.image_placeholder));
-                } else {
-                    req = req.error(R.color.image_placeholder);
+                                    .placeholder(R.color.image_placeholder)
+                                    .error(R.color.image_placeholder));
                 }
                 req.into(poster);
             } catch (Exception ignored) {
-                loadFeedVideoIdlePosterFallback(poster, hqFallback, plateColor);
+                loadFeedVideoIdlePosterFallback(poster, hqFallback, plateColor, datum);
             }
         } else {
-            loadFeedVideoIdlePosterFallback(poster, hqFallback, plateColor);
+            loadFeedVideoIdlePosterFallback(poster, hqFallback, plateColor, datum);
         }
         if (centerPlay != null) {
             centerPlay.setImageResource(R.drawable.ic_way2_play_circle);
@@ -9240,20 +9451,91 @@ public class FlipperAdapter extends BaseAdapter implements YouTubePlayer.OnIniti
     private void loadFeedVideoIdlePosterFallback(
             @NonNull ImageView poster,
             @Nullable String hqFallback,
-            int plateColor) {
+            int plateColor,
+            @Nullable ModelClass.Datum datum) {
         if (!TextUtils.isEmpty(hqFallback) && isValidContextForGlide(context)) {
             try {
                 Glide.with(context)
                         .load(hqFallback)
                         .centerCrop()
                         .placeholder(R.color.image_placeholder)
+                        .error(R.color.image_placeholder)
                         .into(poster);
                 return;
             } catch (Exception ignored) {
             }
         }
+        if (datum != null && isValidContextForGlide(context)) {
+            String bitmap = StatusVideoMedia.resolveThumbnailUrl(datum);
+            if (!TextUtils.isEmpty(bitmap) && !StatusVideoMedia.isStreamOnlyUrl(bitmap)) {
+                try {
+                    Glide.with(context)
+                            .load(StatusVideoMedia.ensureHttps(bitmap.trim()))
+                            .centerCrop()
+                            .placeholder(R.color.image_placeholder)
+                            .error(R.color.image_placeholder)
+                            .into(poster);
+                    return;
+                } catch (Exception ignored) {
+                }
+            }
+        }
         poster.setImageDrawable(null);
         poster.setBackgroundColor(plateColor);
+    }
+
+    /**
+     * Poster + Way2 spinner until Exo paints the first frame (avoids black flash on TextureView).
+     */
+    @NonNull
+    private Player.Listener attachFeedExoPlayOverlayListener(
+            @NonNull final PlayerView playerView,
+            @Nullable final ImageView thumbnail,
+            @Nullable final ImageView centerPlay,
+            @Nullable final ProgressBar progress) {
+        final boolean[] frameReady = {false};
+        final boolean[] startupActive = {true};
+        return new Player.Listener() {
+            @Override
+            public void onRenderedFirstFrame() {
+                if (exoPlayer == null || playerView.getPlayer() != exoPlayer) {
+                    return;
+                }
+                frameReady[0] = true;
+                startupActive[0] = false;
+                applyLeanExoOverlayState(
+                        exoPlayer.getPlaybackState(),
+                        exoPlayer.getPlayWhenReady(),
+                        thumbnail,
+                        centerPlay,
+                        progress,
+                        playerView,
+                        true);
+            }
+
+            @Override
+            public void onPlaybackStateChanged(int playbackState) {
+                if (exoPlayer == null) {
+                    return;
+                }
+                if (playbackState == Player.STATE_ENDED) {
+                    startupActive[0] = false;
+                    frameReady[0] = false;
+                }
+                boolean playWhenReady = exoPlayer.getPlayWhenReady();
+                boolean overlayPlaying = playWhenReady || startupActive[0];
+                showLog("feedExo overlay state=" + playbackState
+                        + " pwr=" + playWhenReady + " frame=" + frameReady[0]);
+                applyLeanExoOverlayState(
+                        playbackState,
+                        overlayPlaying,
+                        thumbnail,
+                        centerPlay,
+                        progress,
+                        playerView,
+                        frameReady[0]);
+            }
+        };
     }
 
     /**
@@ -9266,7 +9548,8 @@ public class FlipperAdapter extends BaseAdapter implements YouTubePlayer.OnIniti
             @Nullable ImageView thumbnail,
             @Nullable ImageView centerPlay,
             @Nullable ProgressBar progress,
-            @Nullable PlayerView playerView) {
+            @Nullable PlayerView playerView,
+            boolean videoFrameReady) {
         if (playbackState == Player.STATE_ENDED
                 || (playbackState == Player.STATE_IDLE && !playWhenReady)) {
             if (progress != null) {
@@ -9286,15 +9569,17 @@ public class FlipperAdapter extends BaseAdapter implements YouTubePlayer.OnIniti
             if (centerPlay != null) {
                 centerPlay.setVisibility(View.GONE);
             }
-            if (playbackState == Player.STATE_READY) {
+            if (videoFrameReady) {
                 if (thumbnail != null) {
                     thumbnail.setVisibility(View.GONE);
                 }
                 if (progress != null) {
                     progress.setVisibility(View.GONE);
                 }
-            } else if (playbackState == Player.STATE_BUFFERING
-                    || playbackState == Player.STATE_IDLE) {
+            } else {
+                if (thumbnail != null) {
+                    thumbnail.setVisibility(View.VISIBLE);
+                }
                 if (progress != null) {
                     progress.setVisibility(View.VISIBLE);
                 }
@@ -9551,6 +9836,7 @@ public class FlipperAdapter extends BaseAdapter implements YouTubePlayer.OnIniti
         } catch (Exception e) {
             e.printStackTrace();
         }
+        cancelFeedVideoDeferredPlay();
         try {
             if (exoPlayer != null) {
                 exoPlayer.setPlayWhenReady(false);
@@ -9747,6 +10033,7 @@ public class FlipperAdapter extends BaseAdapter implements YouTubePlayer.OnIniti
 
     /** Full Exo release — call after flip settles or onPause, not from getView. */
     public static void releaseActiveExoPlayer() {
+        cancelFeedVideoDeferredPlay();
         try {
             if (exoPlayer != null) {
                 exoPlayer.setPlayWhenReady(false);
@@ -9770,23 +10057,6 @@ public class FlipperAdapter extends BaseAdapter implements YouTubePlayer.OnIniti
         return youTubePlayerViewHalf != null || exoPlayer != null;
     }
 
-    /** {@code full_video} share sheet: article screenshot only (no Share Video row). */
-    private void hideShareVideoOptionInBottomSheet(View root) {
-        TextView shareVideo = root.findViewById(R.id.textViewAllPage);
-        ImageView shareVideoIcon = root.findViewById(R.id.imageViewShareAll);
-        TextView shareOr = root.findViewById(R.id.textViewShareOr);
-        if (shareVideo != null) {
-            shareVideo.setVisibility(GONE);
-            shareVideo.setOnClickListener(null);
-        }
-        if (shareVideoIcon != null) {
-            shareVideoIcon.setVisibility(GONE);
-        }
-        if (shareOr != null) {
-            shareOr.setVisibility(GONE);
-        }
-    }
-
     private void shareVideoDirect(int position, VideoShareHelper.ShareMode mode) {
         try {
             ModelClass.Datum item = list.get(position);
@@ -9798,16 +10068,6 @@ public class FlipperAdapter extends BaseAdapter implements YouTubePlayer.OnIniti
                 return;
             }
             String posterUrl = StatusVideoMedia.resolveFeedVideoPosterUrl(item);
-            if (StatusVideoMedia.isYoutubeFeedDatum(item)) {
-                String hq = StatusVideoMedia.youtubeHqPosterUrl(item);
-                if (!TextUtils.isEmpty(hq)
-                        && (TextUtils.isEmpty(posterUrl)
-                        || posterUrl.contains("youtube.com/watch")
-                        || posterUrl.contains("youtu.be/")
-                        || posterUrl.contains("youtube.com/embed"))) {
-                    posterUrl = hq;
-                }
-            }
             final boolean waShare = mode == VideoShareHelper.ShareMode.WHATSAPP_CHAT
                     || mode == VideoShareHelper.ShareMode.WHATSAPP_STATUS;
             VideoShareHelper.OnShareCompleteListener listener =
@@ -9822,9 +10082,23 @@ public class FlipperAdapter extends BaseAdapter implements YouTubePlayer.OnIniti
                                     waShare ? "whatsapp_share" : "share", item.getPostId());
                         }
                     };
-            VideoShareHelper.shareVideoLinkCard(context, activity, posterUrl,
-                    item.getTitle(), item.getDescription(), item.getShareLink(),
-                    item.getPostId(), mode, listener);
+            if (StatusVideoMedia.isYoutubeFeedDatum(item)) {
+                String hq = StatusVideoMedia.youtubeHqPosterUrl(item);
+                if (!TextUtils.isEmpty(hq)
+                        && (TextUtils.isEmpty(posterUrl)
+                        || posterUrl.contains("youtube.com/watch")
+                        || posterUrl.contains("youtu.be/")
+                        || posterUrl.contains("youtube.com/embed"))) {
+                    posterUrl = hq;
+                }
+            }
+            String[] progressive = StatusVideoMedia.resolveProgressiveShareUrls(item);
+            StatusVideoMedia.ShareUrlPair urls = StatusVideoMedia.resolveShareFileUrls(item);
+            boolean halfArticle = "normal_video".equalsIgnoreCase(item.getPostType());
+            VideoShareHelper.shareVideoCacheFirstOrLink(context, activity, posterUrl, progressive,
+                    urls.primary, urls.alternate, item.getTitle(), item.getDescription(),
+                    item.getShareLink(), item.getPostId(), mode, halfArticle,
+                    StatusVideoMedia.isYoutubeFeedDatum(item), listener);
         } catch (Exception e) {
             e.printStackTrace();
             Toast.makeText(context, "Unable to share video", Toast.LENGTH_SHORT).show();
@@ -9932,7 +10206,7 @@ public class FlipperAdapter extends BaseAdapter implements YouTubePlayer.OnIniti
             try {
                 String mInvitationUrl = list.get(position).getShareLink();
                 showLog("mInvitationUrl:"+mInvitationUrl);
-                String msg = list.get(position).getTitle() + " " + mInvitationUrl;
+                String msg = articleShareCaption(list.get(position));
                 showLog("msg:"+msg);
                 Intent intent = new Intent(Intent.ACTION_SEND);
                 intent.setAction(Intent.ACTION_SEND);

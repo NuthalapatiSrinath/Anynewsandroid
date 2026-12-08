@@ -18,6 +18,10 @@ public class PublicEdgeFeedResponse {
     @Expose
     private JsonArray data;
 
+    @SerializedName("data_count")
+    @Expose
+    private Integer data_count;
+
     @SerializedName("skip")
     @Expose
     private Integer skip;
@@ -71,12 +75,35 @@ public class PublicEdgeFeedResponse {
     @Expose
     private String msg;
 
+    /** v4 main page/0 — typography revision hint (also under {@link #meta}). */
+    @SerializedName("typography_revision")
+    @Expose
+    private Integer typography_revision;
+
+    @SerializedName("meta")
+    @Expose
+    private FeedMeta meta;
+
+    public static class FeedMeta {
+        @SerializedName("typography_revision")
+        @Expose
+        private Integer typography_revision;
+
+        public Integer getTypography_revision() {
+            return typography_revision;
+        }
+    }
+
     public Boolean getSuccess() {
         return success;
     }
 
     public JsonArray getData() {
         return data;
+    }
+
+    public Integer getData_count() {
+        return data_count;
     }
 
     public Integer getSkip() {
@@ -129,5 +156,13 @@ public class PublicEdgeFeedResponse {
 
     public String getMsg() {
         return msg;
+    }
+
+    public Integer getTypography_revision() {
+        return typography_revision;
+    }
+
+    public FeedMeta getMeta() {
+        return meta;
     }
 }

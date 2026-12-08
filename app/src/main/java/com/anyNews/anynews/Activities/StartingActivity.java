@@ -70,6 +70,7 @@ import com.anyNews.anynews.Utils.TtdConfigHelper;
 import com.anyNews.anynews.Utils.LocalUpdatesConfigHelper;
 import com.anyNews.anynews.Utils.DailyUpdatesConfigHelper;
 import com.anyNews.anynews.Utils.ReadArticleStore;
+import com.anyNews.anynews.Utils.SafeBitmapDecode;
 import com.anyNews.anynews.Utils.DeviceLocationHelper;
 import com.anyNews.anynews.Utils.DistrictLabelHelper;
 import com.anyNews.anynews.Utils.EngagementCountHelper;
@@ -84,6 +85,7 @@ import com.anyNews.anynews.Utils.ShareOutboundHelper;
 import com.anyNews.anynews.Utils.DailyUpdatesShareLinks;
 import com.anyNews.anynews.Utils.SharePublicBaseHelper;
 import com.anyNews.anynews.Utils.Logone;
+import com.anyNews.anynews.Utils.BootstrapUrlRetryHelper;
 import com.anyNews.anynews.Utils.NetworkCallDeduper;
 import com.anyNews.anynews.Utils.OpenPathCache;
 import com.anyNews.anynews.Utils.TranslatorPackHelper;
@@ -195,6 +197,7 @@ public class StartingActivity extends AppCompatActivity {
      * magazines/articles do not land on feed page-0 without SHARE_REDIRECT_ID.
      */
     private boolean shareShortCodeResolvePending = false;
+    @Nullable private Runnable deferredOpenHomeRunnable;
     /** One splash network attempt per process open (dedupe + throttle). */
     private boolean splashNetworkInFlight = false;
     /** Splash_Screen failures (prevents infinite re-enqueue on offline first install). */
@@ -225,14 +228,17 @@ public class StartingActivity extends AppCompatActivity {
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
-        // Manifest AppThemeSplash — centered logo (splash_circle_logo / splash_logo_center_plate).
-        SplashScreen splashScreen = SplashScreen.installSplashScreen(this);
-        splashScreen.setOnExitAnimationListener(provider -> {
-            try {
-                provider.remove();
-            } catch (Exception ignored) {
-            }
-        });
+        // Manifest AppThemeSplash: API 31+ uses Theme.SplashScreen (values-v31); API 24–30
+        // uses AppCompat + windowBackground only — installSplashScreen needs Theme.SplashScreen attrs.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            SplashScreen splashScreen = SplashScreen.installSplashScreen(this);
+            splashScreen.setOnExitAnimationListener(provider -> {
+                try {
+                    provider.remove();
+                } catch (Exception ignored) {
+                }
+            });
+        }
         super.onCreate(savedInstanceState);
         // Ensure previous session's viewed cards are committed before Home News loads
         // (also runs from AppController; once-per-process is a no-op if already done).
@@ -286,6 +292,7 @@ public class StartingActivity extends AppCompatActivity {
         SharedPrefsData.putString(getApplicationContext(), Constants.PENDING_SHARE_DU, "", Constants.PREF_NAME);
         SharedPrefsData.putInt(getApplicationContext(), Constants.PENDING_SHARE_DU_LANG, -1, Constants.PREF_NAME);
         SharedPrefsData.putInt(getApplicationContext(), Constants.PENDING_SHARE_PAGE, 0, Constants.PREF_NAME);
+        SharedPrefsData.putInt(getApplicationContext(), Constants.PENDING_SHARE_RESOLVE, 0, Constants.PREF_NAME);
         // Cold start via splash (incl. Recents swipe-away → reopen): do NOT restore
         // mid-feed from HomePage's theme-recreate flip checkpoint. Theme/uiMode
         // recreate never goes through StartingActivity, so that path still works.
@@ -392,9 +399,15 @@ public class StartingActivity extends AppCompatActivity {
                 }, 9000);
                 return;
             } else if (OpenPathCache.canFastOpenHome(getApplicationContext())) {
-                showLog("OpenPath: immediate home after intent parse (zero StartingActivity API)");
-                openHomeFromSplash();
-                return;
+                // Low-RAM Android 10/11: skip splash→Home blast; run splash route first (main parity).
+                if (SafeBitmapDecode.isLowRam(this)
+                        || SafeBitmapDecode.memoryClassMb(this) <= 128) {
+                    showLog("OpenPath: low-RAM device — splash route instead of immediate Home");
+                } else {
+                    showLog("OpenPath: immediate home after intent parse (zero StartingActivity API)");
+                    openHomeFromSplash();
+                    return;
+                }
             }
         } catch (Exception e) {
             showLog("OpenPath: early home skip " + e.getMessage());
@@ -986,6 +999,11 @@ public class StartingActivity extends AppCompatActivity {
         final String resolveUrl = "https://" + resolveHost + "/" + shortCode + "?format=json"
                 + (pageAtResolve > 0 ? "&page=" + pageAtResolve : "");
         shareShortCodeResolvePending = true;
+        try {
+            SharedPrefsData.putInt(
+                    getApplicationContext(), Constants.PENDING_SHARE_RESOLVE, 1, Constants.PREF_NAME);
+        } catch (Exception ignored) {
+        }
         backgroundExecutor.execute(() -> {
             String resolvedId = null;
             int resolvedPage = 0;
@@ -1036,9 +1054,25 @@ public class StartingActivity extends AppCompatActivity {
             new Handler(Looper.getMainLooper()).post(() -> {
                 if (!isActivityAlive()) {
                     shareShortCodeResolvePending = false;
+                    try {
+                        SharedPrefsData.putInt(
+                                getApplicationContext(),
+                                Constants.PENDING_SHARE_RESOLVE,
+                                0,
+                                Constants.PREF_NAME);
+                    } catch (Exception ignored) {
+                    }
                     return;
                 }
                 shareShortCodeResolvePending = false;
+                try {
+                    SharedPrefsData.putInt(
+                            getApplicationContext(),
+                            Constants.PENDING_SHARE_RESOLVE,
+                            0,
+                            Constants.PREF_NAME);
+                } catch (Exception ignored) {
+                }
                 if (pageFromJson > 0) {
                     shareGalleryPage = pageFromJson;
                     SharedPrefsData.putInt(getApplicationContext(), Constants.PENDING_SHARE_PAGE,
@@ -1458,6 +1492,20 @@ public class StartingActivity extends AppCompatActivity {
             intent.putExtra("EXTRA_SESSION_ID", "0");
             intent.putExtra("TITLE_REWARDS", TITLE_REWARDS);
             intent.putExtra("DATAFROM2G", DATAFROM2G);
+            try {
+                String objectJson = getIntent() != null ? getIntent().getStringExtra("OBJECT") : null;
+                if (objectJson != null && !objectJson.isEmpty()) {
+                    intent.putExtra("OBJECT", objectJson);
+                }
+                long mongoPushId =
+                        MyFirebaseMessagingService.mongoPushRowIdFromIntent(getIntent());
+                if (mongoPushId > 0L) {
+                    intent.putExtra(
+                            MyFirebaseMessagingService.EXTRA_MONGO_PUSH_ROW_ID, mongoPushId);
+                }
+                MyFirebaseMessagingService.copyPushFeedExtras(getIntent(), intent);
+            } catch (Exception ignored) {
+            }
             // Keep the notify() id. hashCode(postId) diverged from the tray id and
             // a later cancel removed nothing.
             attachPushTrayId(intent, pushPostId.trim());
@@ -2011,6 +2059,13 @@ public class StartingActivity extends AppCompatActivity {
                                             getApplicationContext(),
                                             body.getDefault_ad_position());
                                 }
+                                if (body.getShow_ads() != null) {
+                                    SharedPrefsData.putBool(
+                                            getApplicationContext(),
+                                            Constants.SHOW_FEED_ADS,
+                                            Boolean.TRUE.equals(body.getShow_ads()),
+                                            Constants.PREF_NAME);
+                                }
                             } catch (Exception ignored) {
                             }
                         }
@@ -2026,6 +2081,23 @@ public class StartingActivity extends AppCompatActivity {
         }
         }
         splashNetworkInFlight = true;
+        final boolean splashConfigOnly = configOnly;
+        final Handler splashWatchdog = new Handler(Looper.getMainLooper());
+        splashWatchdog.postDelayed(
+                () -> {
+                    if (!splashNetworkInFlight || splashConfigOnly || !isActivityAlive()) {
+                        return;
+                    }
+                    showLog("OpenPath: splash slow (>4s) — fail-open route + background retry");
+                    splashNetworkInFlight = false;
+                    splashNetworkFailCount++;
+                    routeReturningUser();
+                    try {
+                        callSplashRequest(true);
+                    } catch (Exception ignored) {
+                    }
+                },
+                BootstrapUrlRetryHelper.ATTEMPT_TIMEOUT_SEC * 1000L + 500L);
         APIService apiService = RestApiClient.getClient().create(APIService.class);
         Call<EncreptionRequest> apiResponse = apiService.Splash_Screen("v3", splash);
         showLog("CHECK POINT SPLASH REQUEST:: configOnly=" + configOnly);
@@ -2273,21 +2345,6 @@ public class StartingActivity extends AppCompatActivity {
                                     Constants.PREF_NAME
                             );
                         }
-                        if (startActivityReqModel.getData().getActionRowWhatsappEnabled() != null
-                                || startActivityReqModel.getData().hasActionRowWhatsappHalfEnabled()
-                                || startActivityReqModel.getData().hasActionRowWhatsappFullEnabled()) {
-                            com.anyNews.anynews.Utils.ActionRowWhatsappConfig.saveFromServer(
-                                    getApplicationContext(),
-                                    startActivityReqModel.getData().getActionRowWhatsappEnabled(),
-                                    startActivityReqModel.getData().hasActionRowWhatsappFullEnabled()
-                                            ? startActivityReqModel.getData().getActionRowWhatsappFullEnabled()
-                                            : null,
-                                    startActivityReqModel.getData().hasActionRowWhatsappHalfEnabled()
-                                            ? startActivityReqModel.getData().getActionRowWhatsappHalfEnabled()
-                                            : null
-                            );
-                        }
-
                         com.anyNews.anynews.Utils.SearchIconConfig.saveFromServer(
                                 getApplicationContext(),
                                 startActivityReqModel.getData().getSearchIconOnEngagement(),
@@ -3350,7 +3407,100 @@ public class StartingActivity extends AppCompatActivity {
         }
     }
 
+    private static boolean isResolvedSharePostId(@Nullable String raw) {
+        if (raw == null) {
+            return false;
+        }
+        String t = raw.trim();
+        return !t.isEmpty()
+                && !"0".equals(t)
+                && !"null".equalsIgnoreCase(t);
+    }
+
+    private boolean hasResolvedSharePostForHome() {
+        if (isResolvedSharePostId(articleId1)) {
+            return true;
+        }
+        try {
+            String pending =
+                    SharedPrefsData.getString(
+                            getApplicationContext(),
+                            Constants.PENDING_SHARE_POST,
+                            Constants.PREF_NAME);
+            return isResolvedSharePostId(pending);
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+  /** Block splash → Home until short-code HTTP resolve finishes or sticky id is known. */
+    private boolean shouldDeferHomeForShareResolve() {
+        if (shareShortCodeResolvePending && !hasResolvedSharePostForHome()) {
+            return true;
+        }
+        try {
+            if (hasResolvedSharePostForHome()) {
+                return false;
+            }
+            int resolving =
+                    SharedPrefsData.getInt(
+                            getApplicationContext(),
+                            Constants.PENDING_SHARE_RESOLVE,
+                            Constants.PREF_NAME);
+            return resolving == 1;
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    private void scheduleOpenHomeWhenShareReady() {
+        if (deferredOpenHomeRunnable != null || homeOpenedFromSplash) {
+            return;
+        }
+        showLog("OpenPath: defer home until share short-code resolves");
+        deferredOpenHomeRunnable =
+                new Runnable() {
+                    int attempts;
+
+                    @Override
+                    public void run() {
+                        if (!isActivityAlive() || homeOpenedFromSplash) {
+                            deferredOpenHomeRunnable = null;
+                            return;
+                        }
+                        if (shouldDeferHomeForShareResolve() && attempts < 18) {
+                            attempts++;
+                            new Handler(Looper.getMainLooper()).postDelayed(this, 500L);
+                            return;
+                        }
+                        if (shouldDeferHomeForShareResolve()) {
+                            showLog("OpenPath: share resolve hard timeout — fail-open home");
+                            shareShortCodeResolvePending = false;
+                            try {
+                                SharedPrefsData.putInt(
+                                        getApplicationContext(),
+                                        Constants.PENDING_SHARE_RESOLVE,
+                                        0,
+                                        Constants.PREF_NAME);
+                            } catch (Exception ignored) {
+                            }
+                        }
+                        deferredOpenHomeRunnable = null;
+                        openHomeFromSplashNow();
+                    }
+                };
+        new Handler(Looper.getMainLooper()).post(deferredOpenHomeRunnable);
+    }
+
     private void openHomeFromSplash() {
+        if (shouldDeferHomeForShareResolve()) {
+            scheduleOpenHomeWhenShareReady();
+            return;
+        }
+        openHomeFromSplashNow();
+    }
+
+    private void openHomeFromSplashNow() {
         if (homeOpenedFromSplash) {
             showLog("OpenPath: home already launched");
             return;
@@ -3382,6 +3532,20 @@ public class StartingActivity extends AppCompatActivity {
             intent.putExtra("TITLE", TITLE);
             intent.putExtra("TITILE", TITLE);
             intent.putExtra(MyFirebaseMessagingService.EXTRA_PUSH_POST_ID, TITLE.trim());
+            try {
+                String objectJson = getIntent() != null ? getIntent().getStringExtra("OBJECT") : null;
+                if (objectJson != null && !objectJson.isEmpty()) {
+                    intent.putExtra("OBJECT", objectJson);
+                }
+                long mongoPushId =
+                        MyFirebaseMessagingService.mongoPushRowIdFromIntent(getIntent());
+                if (mongoPushId > 0L) {
+                    intent.putExtra(
+                            MyFirebaseMessagingService.EXTRA_MONGO_PUSH_ROW_ID, mongoPushId);
+                }
+                MyFirebaseMessagingService.copyPushFeedExtras(getIntent(), intent);
+            } catch (Exception ignored) {
+            }
             attachPushTrayId(intent, TITLE.trim());
         } else {
             intent.putExtra("TITLE", "0");
@@ -3541,6 +3705,28 @@ public class StartingActivity extends AppCompatActivity {
                                     intent.putExtra("notification", true);
                                     intent.putExtra("TITLE", TITLE);
                                     intent.putExtra("TITILE", TITLE);
+                                    intent.putExtra(
+                                            MyFirebaseMessagingService.EXTRA_PUSH_POST_ID,
+                                            TITLE.trim());
+                                    try {
+                                        String objectJson8 =
+                                                getIntent() != null
+                                                        ? getIntent().getStringExtra("OBJECT")
+                                                        : null;
+                                        if (objectJson8 != null && !objectJson8.isEmpty()) {
+                                            intent.putExtra("OBJECT", objectJson8);
+                                        }
+                                        long mongoPushId8 =
+                                                MyFirebaseMessagingService
+                                                        .mongoPushRowIdFromIntent(getIntent());
+                                        if (mongoPushId8 > 0L) {
+                                            intent.putExtra(
+                                                    MyFirebaseMessagingService
+                                                            .EXTRA_MONGO_PUSH_ROW_ID,
+                                                    mongoPushId8);
+                                        }
+                                    } catch (Exception ignored) {
+                                    }
                                     attachPushTrayId(intent, TITLE.trim());
                                 } else {
                                     intent.putExtra("TITLE", "0");

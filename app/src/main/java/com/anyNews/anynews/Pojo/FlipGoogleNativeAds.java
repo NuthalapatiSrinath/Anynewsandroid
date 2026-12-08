@@ -115,6 +115,16 @@ public class FlipGoogleNativeAds {
     }
 
     boolean impressed;
+
+    long loadedAtMs;
+
+    public long getLoadedAtMs() {
+        return loadedAtMs;
+    }
+
+    public void setLoadedAtMs(long loadedAtMs) {
+        this.loadedAtMs = loadedAtMs;
+    }
 }
 
 

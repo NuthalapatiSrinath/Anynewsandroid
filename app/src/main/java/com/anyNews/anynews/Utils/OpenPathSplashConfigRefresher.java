@@ -117,6 +117,7 @@ public final class OpenPathSplashConfigRefresher {
                             return;
                         }
                         applySoftFontConfig(app, model);
+                        applyAdConfigFromServer(app, model);
                         OpenPathCache.markSplashSuccess(app);
                         Logone.v(TAG + ": background splash config applied + stamped");
                         // TTL stamp gates the next open; clear process lock after success.
@@ -179,6 +180,33 @@ public final class OpenPathSplashConfigRefresher {
                 Constants.UPDATE_BANNER_SUBTITLE,
                 updateSubtitle != null ? updateSubtitle.trim() : "",
                 Constants.PREF_NAME);
+    }
+
+    /** Mirror blocking splash so R2-only opens still refresh ad unit/knobs (~24h). */
+    private static void applyAdConfigFromServer(
+            @NonNull Context app, @NonNull StartActivityReqModel model) {
+        if (model.getData() == null) {
+            return;
+        }
+        try {
+            FeedAdConfig.saveFromServer(
+                    app,
+                    model.getData().getFeedAdEveryN(),
+                    model.getData().getAdPrefetchLookahead(),
+                    model.getData().getMaxNativeAdLoadsInFlight(),
+                    model.getData().getAdImprFlushEveryN(),
+                    model.getData().getFeedAdFormat(),
+                    model.getData().getAdCode(),
+                    model.getData().getDestroyNativeAdsAfterImpression(),
+                    model.getData().getUseSecondNativeAdUnit(),
+                    model.getData().getAdCodeSecondary(),
+                    model.getData().getFeedNativeAdUnitMode());
+            FeedAdConfig.saveDefaultAdPositionFromServer(
+                    app, model.getData().getDefaultAdPosition());
+            FeedAdConfig.warmFromPrefs(app);
+        } catch (Exception e) {
+            Logone.w(e, TAG + ": ad config from background splash failed");
+        }
     }
 
     @Nullable

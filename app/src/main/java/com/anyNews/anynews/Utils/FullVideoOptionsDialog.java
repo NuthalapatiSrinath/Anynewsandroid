@@ -33,6 +33,10 @@ public final class FullVideoOptionsDialog {
     }
 
     public static void show(Context context, Listener listener) {
+        show(context, true, listener);
+    }
+
+    public static void show(Context context, boolean allowDownload, Listener listener) {
         if (context == null || listener == null) {
             return;
         }
@@ -47,10 +51,19 @@ public final class FullVideoOptionsDialog {
             dialog.setCancelable(true);
             dialog.setCanceledOnTouchOutside(true);
 
-            view.findViewById(R.id.full_video_option_download).setOnClickListener(v -> {
-                dialog.dismiss();
-                listener.onDownloadVideo();
-            });
+            View downloadRow = view.findViewById(R.id.full_video_option_download);
+            View downloadDivider = view.findViewById(R.id.full_video_option_download_divider);
+            if (allowDownload) {
+                downloadRow.setOnClickListener(v -> {
+                    dialog.dismiss();
+                    listener.onDownloadVideo();
+                });
+            } else {
+                downloadRow.setVisibility(View.GONE);
+                if (downloadDivider != null) {
+                    downloadDivider.setVisibility(View.GONE);
+                }
+            }
             view.findViewById(R.id.full_video_option_share).setOnClickListener(v -> {
                 dialog.dismiss();
                 listener.onShare();

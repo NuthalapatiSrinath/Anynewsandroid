@@ -19,6 +19,7 @@ import com.anyNews.anynews.R;
 import com.anyNews.anynews.Utils.Allsharedpreference;
 import com.anyNews.anynews.Utils.AvatarImageHelper;
 import com.anyNews.anynews.Utils.Constants;
+import com.anyNews.anynews.Utils.FontSettingsHelper;
 import com.anyNews.anynews.Utils.DistrictLabelHelper;
 import com.anyNews.anynews.Utils.ProfileHubLabels;
 import com.anyNews.anynews.Utils.SharedPrefsData;
@@ -80,6 +81,11 @@ public class MailAdapter extends RecyclerView.Adapter<MailAdapter.MailViewHolder
     public void setComments(List<ListOfCommentsResponse.Datum> comments) {
         this.allComments = comments != null ? comments : new ArrayList<>();
         rebuildThreadData();
+        if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+            notifyDataSetChanged();
+        } else {
+            new android.os.Handler(android.os.Looper.getMainLooper()).post(this::notifyDataSetChanged);
+        }
     }
 
     private void rebuildThreadData() {
@@ -247,6 +253,16 @@ public class MailAdapter extends RecyclerView.Adapter<MailAdapter.MailViewHolder
 
         holder.comment_time.setText(formatShortAgo(datum.getCommentTime()));
         holder.comment_details.setText(datum.getComment());
+        int langId = SharedPrefsData.getInt(mContext, Constants.LanguageID, Constants.PREF_NAME);
+        if (langId <= 0) {
+            langId = 3;
+        }
+        FontSettingsHelper.applyCommentsTypography(
+                mContext,
+                langId,
+                holder.comment_details,
+                holder.person_name,
+                holder.comment_location);
 
         // Empty emails used to match (Allsharedpreference defaults to "") so every
         // comment looked like "Me". Require a real address or matching draft_id.
@@ -270,20 +286,7 @@ public class MailAdapter extends RecyclerView.Adapter<MailAdapter.MailViewHolder
             holder.avatar_badge.setVisibility(View.GONE);
         }
 
-        boolean liked = datum.getLikedByMe() != null && datum.getLikedByMe();
-        int likes = datum.getLikes() != null ? datum.getLikes() : 0;
-        holder.like_count.setText(String.valueOf(likes));
-        // Reset heart size after screenshot/resume density glitches — layout XML is 18dp.
         float density = mContext.getResources().getDisplayMetrics().density;
-        int heartPx = Math.round(18f * density);
-        ViewGroup.LayoutParams heartLp = holder.imageViewLike.getLayoutParams();
-        if (heartLp != null && (heartLp.width != heartPx || heartLp.height != heartPx)) {
-            heartLp.width = heartPx;
-            heartLp.height = heartPx;
-            holder.imageViewLike.setLayoutParams(heartLp);
-        }
-        holder.imageViewLike.setImageResource(
-                liked ? R.drawable.ic_comment_heart_filled : R.drawable.ic_comment_heart_outline);
 
         int indent = isReply
                 ? (int) (20 * density)
@@ -323,22 +326,6 @@ public class MailAdapter extends RecyclerView.Adapter<MailAdapter.MailViewHolder
                 int adapterPosition = holder.getBindingAdapterPosition();
                 if (adapterPosition != RecyclerView.NO_POSITION) {
                     onReplyListener.onReply(findSourceIndex(adapterPosition));
-                }
-            }
-        });
-        holder.imageViewCopy.setOnClickListener(view -> {
-            if (onCopyListener != null) {
-                int adapterPosition = holder.getBindingAdapterPosition();
-                if (adapterPosition != RecyclerView.NO_POSITION) {
-                    onCopyListener.onCopy(findSourceIndex(adapterPosition));
-                }
-            }
-        });
-        holder.like_row.setOnClickListener(view -> {
-            if (onLikeListener != null) {
-                int adapterPosition = holder.getBindingAdapterPosition();
-                if (adapterPosition != RecyclerView.NO_POSITION) {
-                    onLikeListener.onLike(findSourceIndex(adapterPosition));
                 }
             }
         });
@@ -524,15 +511,11 @@ public class MailAdapter extends RecyclerView.Adapter<MailAdapter.MailViewHolder
         TextView avatar_letter;
         TextView avatar_badge;
         TextView comment_location;
-        TextView like_count;
         CircleImageView circular_image;
         ImageView imageViewReport;
-        ImageView imageViewCopy;
-        ImageView imageViewLike;
         LinearLayout layoutComment;
         FrameLayout layoutImage;
         LinearLayout location_row;
-        LinearLayout like_row;
         View itemRoot;
 
         public MailViewHolder(@NonNull View itemView) {
@@ -546,15 +529,11 @@ public class MailAdapter extends RecyclerView.Adapter<MailAdapter.MailViewHolder
             avatar_letter = itemView.findViewById(R.id.avatar_letter);
             avatar_badge = itemView.findViewById(R.id.avatar_badge);
             comment_location = itemView.findViewById(R.id.comment_location);
-            like_count = itemView.findViewById(R.id.like_count);
             circular_image = itemView.findViewById(R.id.circular_image);
             imageViewReport = itemView.findViewById(R.id.imageViewReport);
-            imageViewCopy = itemView.findViewById(R.id.imageViewCopy);
-            imageViewLike = itemView.findViewById(R.id.imageViewLike);
             layoutComment = itemView.findViewById(R.id.layoutComment);
             layoutImage = itemView.findViewById(R.id.layoutImage);
             location_row = itemView.findViewById(R.id.location_row);
-            like_row = itemView.findViewById(R.id.like_row);
         }
     }
 

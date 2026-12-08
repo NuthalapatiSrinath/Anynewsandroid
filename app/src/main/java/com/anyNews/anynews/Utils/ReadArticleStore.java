@@ -1030,7 +1030,7 @@ public final class ReadArticleStore {
 
     /**
      * After unread filter / soft strip collapses the list, re-insert ad slots at
-     * {@link FeedAdConfig#FIXED_AD_POSITIONS} (0-based list indices 1/5/9/14/19).
+     * {@link FeedAdConfig#FIXED_AD_POSITIONS} (0-based list indices 2/5/9/14/19).
      * Keeps original ad metadata ({@code ad_req_position}, codes) so already-loaded
      * native ads still match. Clones the template when needed so skip-ahead pages
      * that discarded later ads still get the fixed seats.

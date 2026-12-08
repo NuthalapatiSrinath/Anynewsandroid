@@ -52,6 +52,27 @@ public final class FontSettingsHelper {
     private FontSettingsHelper() {
     }
 
+    public static int getStoredTypographyRevision(Context context, int languageId) {
+        if (context == null || languageId <= 0) {
+            return 0;
+        }
+        return SharedPrefsData.getInt(
+                context,
+                Constants.TYPOGRAPHY_REVISION_PREFIX + languageId,
+                Constants.PREF_NAME);
+    }
+
+    public static void saveTypographyRevision(Context context, int languageId, int revision) {
+        if (context == null || languageId <= 0) {
+            return;
+        }
+        SharedPrefsData.putInt(
+                context,
+                Constants.TYPOGRAPHY_REVISION_PREFIX + languageId,
+                Math.max(0, revision),
+                Constants.PREF_NAME);
+    }
+
     public static void saveLanguageFontSettings(Context context, Map<String, LanguageFontConfig> settings) {
         if (!APPLY_REMOTE_FONT_SETTINGS) {
             Log.d(TAG, "saveLanguageFontSettings skipped: APPLY_REMOTE_FONT_SETTINGS=false");
@@ -200,6 +221,22 @@ public final class FontSettingsHelper {
 
     public static void applyLanguageSelectionTypography(Context context, int languageId, TextView... labels) {
         applySelectionTypography(context, languageId, getForLanguage(context, languageId).getLanguageSelectionFontSize(), labels);
+    }
+
+    /** Comment sheet body / name rows — uses per-language {@code comments_font_size}. */
+    public static void applyCommentsTypography(Context context, int languageId, TextView... labels) {
+        if (context == null || labels == null) {
+            return;
+        }
+        LanguageFontConfig cfg = getForLanguage(context, languageId);
+        float size = cfg.getCommentsFontSize();
+        for (TextView label : labels) {
+            if (label == null) {
+                continue;
+            }
+            setTextSizeSdp(context, label, size);
+            applyTypeface(context, label, cfg.getBodyFontFamily(), cfg.getBodyFontWeight());
+        }
     }
 
     private static void applySelectionTypography(Context context, int languageId, float sizeSdp, TextView... labels) {

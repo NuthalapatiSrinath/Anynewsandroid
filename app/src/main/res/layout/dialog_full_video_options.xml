@@ -32,6 +32,7 @@
         android:textSize="13sp" />
 
     <View
+        android:id="@+id/full_video_option_download_divider_top"
         android:layout_width="match_parent"
         android:layout_height="1px"
         android:background="@color/full_video_option_divider" />
@@ -49,6 +50,7 @@
         android:textSize="20sp" />
 
     <View
+        android:id="@+id/full_video_option_download_divider"
         android:layout_width="match_parent"
         android:layout_height="1px"
         android:background="@color/full_video_option_divider" />

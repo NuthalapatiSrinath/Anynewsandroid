@@ -2,6 +2,7 @@ package com.anyNews.anynews.Utils;
 
 import android.text.TextUtils;
 
+import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
 import java.util.List;
@@ -38,6 +39,16 @@ public final class StatusVideoMedia {
             return ensureHttps(resolveStatic(direct));
         }
 
+        String videoThumb = cleanUrl(item.getVideoThumb());
+        if (!TextUtils.isEmpty(videoThumb) && !isStreamOnlyUrl(videoThumb)) {
+            return ensureHttps(resolveStatic(videoThumb));
+        }
+
+        String thumbImage = cleanUrl(item.getThumbImage());
+        if (!TextUtils.isEmpty(thumbImage) && !isStreamOnlyUrl(thumbImage)) {
+            return ensureHttps(resolveStatic(thumbImage));
+        }
+
         String fromThumbs = firstListUrl(item.getThumbnails(), true);
         if (!TextUtils.isEmpty(fromThumbs) && !isStreamOnlyUrl(fromThumbs)) {
             return ensureHttps(resolveStatic(fromThumbs));
@@ -62,6 +73,53 @@ public final class StatusVideoMedia {
         String ytId = resolveYoutubeId(item);
         if (!TextUtils.isEmpty(ytId)) {
             return "https://img.youtube.com/vi/" + ytId + "/hqdefault.jpg";
+        }
+        return null;
+    }
+
+    /**
+     * Feed idle poster: server thumbnail first, then YouTube hqdefault. Progressive mp4 only:
+     * Glide {@code frame()} fallback when no static thumb (not HLS/m3u8).
+     */
+    @Nullable
+    public static String resolveFeedVideoPosterUrl(@Nullable ModelClass.Datum item) {
+        if (item == null) {
+            return null;
+        }
+        String staticThumb = resolveThumbnailUrl(item);
+        if (!TextUtils.isEmpty(staticThumb)) {
+            return staticThumb;
+        }
+        String ytId = resolveYoutubeId(item);
+        if (!TextUtils.isEmpty(ytId)) {
+            return "https://img.youtube.com/vi/" + ytId + "/hqdefault.jpg";
+        }
+        String stream = resolveStreamUrl(item);
+        if (TextUtils.isEmpty(stream) || !isHttpUrl(stream)) {
+            return null;
+        }
+        String u = stream.trim().toLowerCase(Locale.US);
+        if (isHlsUrl(stream)) {
+            return null;
+        }
+        if (u.contains(".mp4") || u.contains(".webm") || u.contains(".mov")) {
+            return ensureHttps(stream);
+        }
+        return null;
+    }
+
+    /** Exo play URL for flip cards (progressive or HLS). */
+    @Nullable
+    public static String resolveFeedPlayUrl(@Nullable ModelClass.Datum item) {
+        String url = resolveStreamUrl(item);
+        if (!TextUtils.isEmpty(url)) {
+            return ensureHttps(url.trim());
+        }
+        if (item != null && !TextUtils.isEmpty(item.getVideoUrl())) {
+            String raw = cleanUrl(item.getVideoUrl());
+            if (!TextUtils.isEmpty(raw) && isHttpUrl(raw) && !isYoutubeish(raw)) {
+                return ensureHttps(raw);
+            }
         }
         return null;
     }
@@ -107,6 +165,39 @@ public final class StatusVideoMedia {
             }
         }
         return null;
+    }
+
+    /** Full/half feed cards routed to YouTube player (media_type 4/6). */
+    public static boolean isYoutubeFeedDatum(@Nullable ModelClass.Datum item) {
+        if (item == null) {
+            return false;
+        }
+        String media = normalize(item.getMediaType());
+        return "4".equals(media) || "6".equals(media);
+    }
+
+    @Nullable
+    public static String youtubeHqPosterUrl(@Nullable ModelClass.Datum item) {
+        String ytId = resolveYoutubeId(item);
+        if (TextUtils.isEmpty(ytId)) {
+            return null;
+        }
+        return "https://img.youtube.com/vi/" + ytId + "/hqdefault.jpg";
+    }
+
+    /**
+     * Outbound share poster: prefer YouTube still (hqdefault) over server thumb/logo
+     * when the story is a YouTube embed.
+     */
+    @Nullable
+    public static String resolveSharePosterUrl(@Nullable ModelClass.Datum item) {
+        if (resolveYoutubeId(item) != null) {
+            String ytPoster = youtubeHqPosterUrl(item);
+            if (!TextUtils.isEmpty(ytPoster)) {
+                return ytPoster;
+            }
+        }
+        return resolveFeedVideoPosterUrl(item);
     }
 
     @Nullable
@@ -340,5 +431,108 @@ public final class StatusVideoMedia {
 
     private static String normalize(String value) {
         return value != null ? value.trim().toLowerCase(Locale.US) : "";
+    }
+
+    public static final class ShareUrlPair {
+        @Nullable public final String primary;
+        @Nullable public final String alternate;
+
+        public ShareUrlPair(@Nullable String primary, @Nullable String alternate) {
+            this.primary = primary;
+            this.alternate = alternate;
+        }
+    }
+
+    /**
+     * Every progressive (non-HLS) URL that might back a file share, in priority order.
+     * Used for prefetch and multi-URL share attempts.
+     */
+    @NonNull
+    public static String[] resolveProgressiveShareUrls(@Nullable ModelClass.Datum item) {
+        java.util.LinkedHashSet<String> set = new java.util.LinkedHashSet<>();
+        if (item == null) {
+            return new String[0];
+        }
+        ShareUrlPair pair = resolveShareFileUrls(item);
+        if (isProgressiveFileUrl(pair.primary)) {
+            set.add(ensureHttps(pair.primary.trim()));
+        }
+        if (isProgressiveFileUrl(pair.alternate)) {
+            set.add(ensureHttps(pair.alternate.trim()));
+        }
+        String stream = resolveStreamUrl(item);
+        if (isProgressiveFileUrl(stream)) {
+            set.add(ensureHttps(stream.trim()));
+        }
+        String fromVideos = firstListUrl(item.getVideos(), false);
+        if (isProgressiveFileUrl(fromVideos)) {
+            set.add(ensureHttps(fromVideos.trim()));
+        }
+        return set.toArray(new String[0]);
+    }
+
+    public static boolean isHlsUrl(@Nullable String url) {
+        if (TextUtils.isEmpty(url)) {
+            return false;
+        }
+        String u = url.trim().toLowerCase(Locale.US);
+        return u.contains(".m3u8") || u.contains(".m3u") || u.contains("manifest.mpd");
+    }
+
+    /**
+     * Glide {@code frame()} is safe for progressive mp4/webm posters only (not HLS).
+     */
+    public static boolean isProgressiveVideoPosterUrl(@Nullable String url) {
+        return isStreamOnlyUrl(url) && !isHlsUrl(url);
+    }
+
+    /** True when a URL might back a direct file download / video-file share (not YouTube / HLS). */
+    public static boolean isProgressiveFileUrl(@Nullable String url) {
+        if (TextUtils.isEmpty(url)) {
+            return false;
+        }
+        String trimmed = url.trim();
+        if (isYoutubeish(trimmed) || isHlsUrl(trimmed)) {
+            return false;
+        }
+        if (trimmed.startsWith("file") || trimmed.startsWith("/")) {
+            return true;
+        }
+        return isHttpUrl(trimmed);
+    }
+
+  /** Download + play URLs for chooser / WhatsApp share (half + full video). */
+    public static ShareUrlPair resolveShareFileUrls(@Nullable ModelClass.Datum item) {
+        if (item == null) {
+            return new ShareUrlPair(null, null);
+        }
+        String download = progressiveFileUrl(cleanUrl(item.getDownloadUrl()));
+        String play = progressiveFileUrl(cleanUrl(item.getVideoUrl()));
+        if (TextUtils.isEmpty(play)) {
+            play = progressiveFileUrl(cleanUrl(resolveStreamUrl(item)));
+        }
+        String fromVideos = progressiveFileUrl(firstListUrl(item.getVideos(), false));
+        if (TextUtils.isEmpty(download) && !TextUtils.isEmpty(fromVideos)) {
+            download = fromVideos;
+        }
+        if (TextUtils.isEmpty(play) && !TextUtils.isEmpty(fromVideos)) {
+            play = fromVideos;
+        }
+        String primary = !TextUtils.isEmpty(download) ? download : play;
+        String alternate = null;
+        if (!TextUtils.isEmpty(download) && !TextUtils.isEmpty(play) && !download.equals(play)) {
+            alternate = play;
+        } else if (!TextUtils.isEmpty(play) && TextUtils.isEmpty(download)) {
+            alternate = null;
+        }
+        return new ShareUrlPair(primary, alternate);
+    }
+
+    @Nullable
+    private static String progressiveFileUrl(@Nullable String url) {
+        if (!isProgressiveFileUrl(url)) {
+            return null;
+        }
+        return ensureHttps(url.trim());
     }
 }

@@ -117,6 +117,7 @@ public class GoldDetailActivity extends AppCompatActivity {
             applySystemBars(R.id.gold_detail_root);
             goldSource = LocalUpdatesConfigHelper.goldJson(this);
             if (goldSource == null) goldSource = new JSONObject();
+            repairDegeneratePurityRows(goldSource);
             goldData = goldSource;
             ratesAvailable = LocalUpdatesConfigHelper.hasRealGoldRates(this);
             selectedDateIso = resolveDefaultDateIso(goldSource);
@@ -290,6 +291,7 @@ public class GoldDetailActivity extends AppCompatActivity {
         // published rate_date from the last IBJA fetch.
         if (ratesAvailable && isIsoDate(rateDate) && rateDate.equals(selectedDateIso)) {
             displayGold = src;
+            repairDegeneratePurityRows(displayGold);
             displayHasRates = true;
             goldData = displayGold;
             return;
@@ -429,6 +431,43 @@ public class GoldDetailActivity extends AppCompatActivity {
         } catch (Exception ignored) {
         }
         return out;
+    }
+
+    /**
+     * Cached splash packs sometimes store the same ₹/10g on every karat row.
+     * Rebuild 22K/18K/14K from the 24K base until the next edge refresh.
+     */
+    private static void repairDegeneratePurityRows(@Nullable JSONObject g) {
+        if (g == null) return;
+        double g24 = LocalUpdatesConfigHelper.optNumber(g, "gold_24k_10g", 0);
+        if (!(g24 > 0)) return;
+        JSONArray purity = LocalUpdatesConfigHelper.optArray(g, "purity_rows");
+        boolean degenerate = purity.length() == 0;
+        if (!degenerate) {
+            for (int i = 0; i < purity.length(); i++) {
+                JSONObject row = purity.optJSONObject(i);
+                if (row == null) continue;
+                double p10 = LocalUpdatesConfigHelper.optNumber(row, "price_10g", 0);
+                if (p10 > 0 && Math.abs(p10 - g24) >= 0.5) {
+                    degenerate = false;
+                    break;
+                }
+            }
+        }
+        if (!degenerate) return;
+        double ch24 = LocalUpdatesConfigHelper.optNumber(g, "gold_24k_change", Double.NaN);
+        try {
+            JSONArray fixed = new JSONArray();
+            fixed.put(purityObj("24K", "99.9%", g24, ch24));
+            fixed.put(purityObj("22K", "91.6%", g24 * 0.916,
+                    Double.isFinite(ch24) ? ch24 * 0.916 : Double.NaN));
+            fixed.put(purityObj("18K", "75.0%", g24 * 0.75,
+                    Double.isFinite(ch24) ? ch24 * 0.75 : Double.NaN));
+            fixed.put(purityObj("14K", "58.5%", g24 * 0.585,
+                    Double.isFinite(ch24) ? ch24 * 0.585 : Double.NaN));
+            g.put("purity_rows", fixed);
+        } catch (Exception ignored) {
+        }
     }
 
     private static JSONObject purityObj(String karat, String purity, double price10,

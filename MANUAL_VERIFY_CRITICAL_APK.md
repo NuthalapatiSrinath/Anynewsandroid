@@ -2,7 +2,9 @@
 
 **Build:** `assembleRelease` → install on emulator-5554 or device.  
 **APK copy:** `android/app/build/outputs/apk/release/AnyNews_<versionName>_release.apk` (or copy from there to **Downloads** for sideload).  
-**Edge API HUD:** Top-right rolling log when `DEV_EDGE_HUD` / `EDGE_DEBUG_HUD` are true (current dev-API release). CF HIT = white, CF MISS = amber, Redis/Mongo/List POST = red. Flip the feed and confirm lines update while scrolling.  
+**Edge API HUD:** Top-right rolling log when `DEV_EDGE_HUD` / `EDGE_DEBUG_HUD` are true (current dev-API release). CF HIT = white, CF MISS = amber, Redis/Mongo/List POST = red. Flip the feed and confirm lines update while scrolling.
+
+**AdMob on HUD:** On feed page 0 / flip index 0, `shouldRunAdScrollPrefetch` is false — expect **no** `AdMob preload` until you flip past the first card or paginate. After flip, short lines like `AdMob preload reqPos=5`, `AdMob request start pos=…`, `AdMob skip pool ready reqPos=…`. Full detail remains in logcat (`AnyNewsFlipAd`).  
 **Tab:** Home / main national feed (center flip stream, not Special/Search/Video).
 
 ## A — Feed must not stop ~10
@@ -31,11 +33,11 @@ Prod reference: `uploads/HomePage-L1-L4598-0.java` — `refreshDetails` ~3299, `
 
 ## B — Ad seats (0-based FlipView index)
 
-Client-fixed indices: **1, 5, 9, 14, 19** (`FeedAdConfig.FIXED_AD_POSITIONS`).
+Client-fixed indices: **2, 5, 9, 14, 19** (`FeedAdConfig.FIXED_AD_POSITIONS`).
 
 | Flip # (1st card = post 0) | Seat index | What you see |
 |---|---|---|
-| 2nd card | **1** | Ad page |
+| 3rd card | **2** | Ad page (2 articles first) |
 | 6th card | **5** | Ad page |
 | 10th card | **9** | Ad page |
 

@@ -37,7 +37,6 @@ import androidx.core.view.MotionEventCompat;
 import androidx.core.view.VelocityTrackerCompat;
 
 import com.anyNews.anynews.R;
-import com.anyNews.anynews.Utils.ActionRowWhatsappConfig;
 import com.anyNews.anynews.Utils.FlipperAdapter;
 
 import java.util.ArrayList;
@@ -921,7 +920,8 @@ public class FlipView extends FrameLayout {
             } else {
                 rememberFlipAnchor();
                 invalidate();
-                if (-mFlipDistance < 140) {
+                // First-page backward over-drag only — positive mFlipDistance is forward paging.
+                if (mCurrentPageIndex <= 0 && mFlipDistance < 0f && mFlipDistance > -140f) {
                     if (mOnOverFlipListener != null) {
                         mOnOverFlipListener.flipfinsh();
                     }
@@ -1078,20 +1078,11 @@ public class FlipView extends FrameLayout {
             }
         }
         if (canReturnScrapWithoutRebind(scrap, want) && !isActivePageView(scrap.v)) {
-            // Scrap skips getView, which is where the likes-row WhatsApp is gated.
-            // Apply the admin switch here so a card bound while the icon was ON
-            // does not bring it back after staff turn it off.
             try {
                 Context ctx = scrap.v.getContext();
-                if (ActionRowWhatsappConfig.isHalfEnabled(ctx)
-                        && scrap.v.findViewById(R.id.half_whatsapp) == null
-                        && mAdapter instanceof FlipperAdapter) {
-                    ((FlipperAdapter) mAdapter).ensureHalfWhatsappForSeat(scrap.v, index);
-                }
-                if (FlipperAdapter.applyActionRowWhatsappVisibility(ctx, scrap.v)) {
-                    FlipperAdapter.applyHalfActionIconSizes(ctx, scrap.v);
-                    FlipperAdapter.applyFullSideActionGap(ctx, scrap.v);
-                }
+                FlipperAdapter.applyHalfActionIconSizes(ctx, scrap.v);
+                FlipperAdapter.applyHalfPostLayoutOffsets(ctx, scrap.v);
+                FlipperAdapter.applyFullSideActionGap(ctx, scrap.v);
             } catch (Exception ignored) {
             }
             return scrap.v;

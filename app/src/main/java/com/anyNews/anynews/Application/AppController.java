@@ -34,6 +34,7 @@ import com.anyNews.anynews.Utils.AppHelper;
 import com.anyNews.anynews.Utils.AppLanguagesFonts;
 import com.anyNews.anynews.Utils.Constants;
 import com.anyNews.anynews.Utils.ImageLoaderInit;
+import com.anyNews.anynews.Utils.LocalStartupCrashLog;
 import com.anyNews.anynews.Utils.Logone;
 import com.anyNews.anynews.Utils.SessionAnalyticsTracker;
 import com.anyNews.anynews.Utils.ViewsBatchTracker;
@@ -72,9 +73,11 @@ public class AppController extends MultiDexApplication {
 
     @Override
     public void onCreate() {
+        LocalStartupCrashLog.attachApplicationContext(this);
+        App.bindApplicationContext(this);
         AppHelper.showLog("onCreate for AppController");
         super.onCreate();
-        App.bindApplicationContext(this);
+        LocalStartupCrashLog.maybeToastPreviousCrash(this);
         // Manual night mode only (pref) — never follow system / battery-saver auto DayNight.
         try {
             com.anyNews.anynews.Utils.NightModeHelper.applyStoredPreference(this);

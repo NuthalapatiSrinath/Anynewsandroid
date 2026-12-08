@@ -47,6 +47,7 @@ public final class PostViewAnalytics {
             FirebaseAnalytics analytics = FirebaseAnalytics.getInstance(appCtx);
             Bundle bundle = new Bundle();
             bundle.putLong(FirebaseAnalytics.Param.ITEM_ID, postId);
+            bundle.putLong("post_id", postId);
             bundle.putString(FirebaseAnalytics.Param.ITEM_NAME, postType != null ? postType : "article");
             bundle.putInt("draft_id", draftId);
             bundle.putInt("feed_position", position);

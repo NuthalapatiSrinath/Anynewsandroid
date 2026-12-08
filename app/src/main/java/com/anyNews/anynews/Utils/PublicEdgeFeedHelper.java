@@ -18,7 +18,6 @@ import com.google.gson.JsonObject;
 import android.os.Handler;
 import android.os.Looper;
 
-import java.io.IOException;
 import java.util.HashSet;
 import java.util.Locale;
 import java.util.Set;
@@ -69,7 +68,7 @@ public final class PublicEdgeFeedHelper {
 
     /**
      * True for feeds that can use anonymous GET {@code /public/feed} (CF-backed).
-     * Search, video, and category browse stay on encrypted POST.
+     * Search and video stay on encrypted POST; Main, Local, and Profile categories use GET.
      */
     public static boolean canUsePublicEdge(
             boolean searchMode,
@@ -78,9 +77,14 @@ public final class PublicEdgeFeedHelper {
             boolean flashMode,
             int categoryId) {
         if (searchMode || videoMode) return false;
+        // Special tab is v4 R2 (feed.anynews.co.in/.../special/page/N.json) + List pagination.
+        // Split GET /public/special/... is not deployed on origin — calls 404 and stall flips.
+        if (specialMode && R2MainFeedHelper.isEnabled()) {
+            return false;
+        }
         if (flashMode) return true;
         if (specialMode) return categoryId == 0 || categoryId == -1;
-        return categoryId == 0 || categoryId == -1;
+        return categoryId == 0 || categoryId == -1 || categoryId > 0;
     }
 
     /**
@@ -127,8 +131,6 @@ public final class PublicEdgeFeedHelper {
                         flashMode,
                         feedPage);
         if (call == null) {
-            callback.onFailure(
-                    null, new IOException("public feed call unavailable"));
             return null;
         }
         int page = clampFeedPage(feedPage);
@@ -145,6 +147,26 @@ public final class PublicEdgeFeedHelper {
         return call;
     }
 
+    /**
+     * True when another caller already owns the same public-feed GET (Home joined waiters).
+     */
+    public static boolean isPublicFeedGetInFlight(
+            @NonNull Context context,
+            int categoryId,
+            int feedPage,
+            long pinPostId,
+            boolean specialMode,
+            boolean flashMode) {
+        return NetworkCallDeduper.isInFlight(
+                publicFeedDedupeKey(
+                        context,
+                        categoryId,
+                        clampFeedPage(feedPage),
+                        pinPostId,
+                        specialMode,
+                        flashMode));
+    }
+
     @NonNull
     static String publicFeedDedupeKey(
             @NonNull Context context,
@@ -157,19 +179,31 @@ public final class PublicEdgeFeedHelper {
                 context, Constants.LanguageID, Constants.PREF_NAME);
         int stateId = 0;
         int distId = 0;
-        if (categoryId == -1) {
+        if (categoryId == -1 || categoryId > 0) {
             stateId = SharedPrefsData.getInt(
                     context, Constants.StateID, Constants.PREF_NAME);
             distId = SharedPrefsData.getInt(
                     context, Constants.Selected_Distric_Id, Constants.PREF_NAME);
         }
         long pin = feedPage <= 0 ? Math.max(0L, pinPostId) : 0L;
-        String kind = flashMode ? "flash" : (specialMode ? "special" : "main");
+        String kind;
+        if (flashMode) {
+            kind = "flash";
+        } else if (specialMode) {
+            kind = "special";
+        } else if (categoryId > 0) {
+            kind = "cat_" + categoryId;
+        } else if (categoryId == -1) {
+            kind = "local";
+        } else {
+            kind = "main";
+        }
         return String.format(
                 Locale.US,
-                "public_feed_v3_%s_%d_%d_%d_%d_%d",
+                "public_feed_v3_%s_%d_%d_%d_%d_%d_%d",
                 kind,
                 languageId,
+                categoryId,
                 stateId,
                 distId,
                 clampFeedPage(feedPage),
@@ -205,7 +239,7 @@ public final class PublicEdgeFeedHelper {
 
             int stateId = 0;
             int distId = 0;
-            if (!flashMode && categoryId == -1) {
+            if (!flashMode && (categoryId == -1 || categoryId > 0)) {
                 stateId = SharedPrefsData.getInt(
                         context, Constants.StateID, Constants.PREF_NAME);
                 distId = SharedPrefsData.getInt(
@@ -223,6 +257,7 @@ public final class PublicEdgeFeedHelper {
                             && page <= 0
                             && skip <= 0L
                             && pinPostId > 0
+                            && categoryId <= 0
                             ? (int) Math.min(pinPostId, Integer.MAX_VALUE)
                             : null;
             if (flashMode) {
@@ -234,6 +269,10 @@ public final class PublicEdgeFeedHelper {
             if (categoryId == -1 && stateId > 0 && distId > 0) {
                 return api.Public_Feed_Local(
                         "v3", languageId, stateId, distId, page);
+            }
+            if (categoryId > 0 && stateId > 0 && distId > 0) {
+                return api.Public_Feed_Category(
+                        "v3", languageId, categoryId, stateId, distId, page);
             }
             return api.Public_Feed_Main("v3", languageId, page, pin);
         } catch (Exception e) {
@@ -276,7 +315,7 @@ public final class PublicEdgeFeedHelper {
         void onReady(@Nullable EncreptionRequest enc);
     }
 
-    /** Build plain JSON envelope off UI thread; deliver on main. */
+    /** Build plain JSON envelope; page-0 on main for instant CF/Redis paint. */
     public static void deliverPlainEdgeOnMain(
             @Nullable Context context,
             @Nullable PublicEdgeFeedResponse body,
@@ -284,11 +323,21 @@ public final class PublicEdgeFeedHelper {
             long skip,
             @Nullable Set<Long> seenPostIds,
             @NonNull PlainEdgeDelivery delivery) {
+        Set<Long> seenCopy =
+                seenPostIds != null && !seenPostIds.isEmpty()
+                        ? new HashSet<>(seenPostIds)
+                        : seenPostIds;
+        if (skip <= 0L && Looper.myLooper() == Looper.getMainLooper()) {
+            EncreptionRequest enc =
+                    toEncreptionRequestPlain(context, body, pinPostId, skip, seenCopy);
+            delivery.onReady(enc);
+            return;
+        }
         EDGE_WRAP_EXEC.execute(
                 () -> {
                     EncreptionRequest enc =
                             toEncreptionRequestPlain(
-                                    context, body, pinPostId, skip, seenPostIds);
+                                    context, body, pinPostId, skip, seenCopy);
                     MAIN_HANDLER.post(() -> delivery.onReady(enc));
                 });
     }
@@ -319,6 +368,8 @@ public final class PublicEdgeFeedHelper {
             return false;
         }
         if (skip <= 0L) {
+            // Any non-empty CF/Redis twin is valid until admin purge — do not bypass edge
+            // for greeting-only or sparse page-0 (List POST is HTTP error / empty data only).
             return hasUsablePosts(body);
         }
         // Page N+: empty only when the twin is healthy. Broken national twins on prod
@@ -349,13 +400,37 @@ public final class PublicEdgeFeedHelper {
         }
         JsonArray posts = body.getData();
         int n = posts != null ? posts.size() : 0;
+        Integer dc = body != null ? body.getData_count() : null;
         if (skip <= 0L && n == 0) {
+            if (dc != null && dc > 0) {
+                return "page0_data_count_mismatch";
+            }
             return "page0_empty_data";
+        }
+        if (skip <= 0L && n > 0 && n < EDGE_FEED_PAGE_SIZE
+                && countNonGreetingNewsPosts(posts) == 0) {
+            return "page0_greeting_only_sparse_ok";
         }
         if (n == 0) {
             return "pageN_empty_data";
         }
         return "unknown";
+    }
+
+    /** Non-greeting rows only — mirrors server nonGreetingNewsCount on edge snapshots. */
+    static int countNonGreetingNewsPosts(@Nullable JsonArray posts) {
+        if (posts == null || posts.size() == 0) {
+            return 0;
+        }
+        int news = 0;
+        for (int i = 0; i < posts.size(); i++) {
+            JsonElement el = posts.get(i);
+            if (el != null && el.isJsonObject()
+                    && !OpenPathCache.isGreetingJsonRow(el.getAsJsonObject())) {
+                news += 1;
+            }
+        }
+        return news;
     }
 
     /** True for one-shot page-0 edge re-enqueue (network / origin 5xx), not empty CF twin. */
@@ -406,7 +481,7 @@ public final class PublicEdgeFeedHelper {
         if (skip <= 0L && pinPostId > 0) {
             posts = dedupePinFirst(posts, pinPostId);
         } else if (skip > 0L && seenPostIds != null && !seenPostIds.isEmpty()) {
-            posts = omitSeenPostIds(posts, seenPostIds);
+            posts = omitSeenPostIds(posts, new HashSet<>(seenPostIds));
         }
 
         JsonObject model = new JsonObject();
@@ -434,7 +509,7 @@ public final class PublicEdgeFeedHelper {
                     body.getSkip() + posts.size());
         }
 
-        return wrapModelJson(model.toString(), true);
+        return wrapModelJson(context, model.toString(), true);
     }
 
     /**
@@ -458,7 +533,7 @@ public final class PublicEdgeFeedHelper {
         if (skip <= 0L && pinPostId > 0) {
             posts = dedupePinFirst(posts, pinPostId);
         } else if (skip > 0L && seenPostIds != null && !seenPostIds.isEmpty()) {
-            posts = omitSeenPostIds(posts, seenPostIds);
+            posts = omitSeenPostIds(posts, new HashSet<>(seenPostIds));
         }
 
         JsonObject model = new JsonObject();
@@ -485,11 +560,27 @@ public final class PublicEdgeFeedHelper {
                     "actual_skip",
                     body.getSkip() + posts.size());
         }
-        return wrapModelJson(model.toString(), false);
+        return wrapModelJson(context, model.toString(), false);
+    }
+
+    /**
+     * R2 / public-edge snapshots ship articles only — stamp {@code show_ads} and warm
+     * {@link FeedAdConfig} so {@link com.anyNews.anynews.Activities.HomePage} can inject seats.
+     */
+    public static void stampEdgeFeedAdEnvelope(
+            @Nullable Context context, @Nullable EncreptionRequest enc) {
+        if (enc == null) {
+            return;
+        }
+        enc.setShow_ads(true);
+        if (context != null) {
+            FeedAdConfig.warmFromPrefs(context.getApplicationContext());
+        }
     }
 
     @Nullable
-    private static EncreptionRequest wrapModelJson(String modelJson, boolean encryptPayload) {
+    private static EncreptionRequest wrapModelJson(
+            @Nullable Context context, String modelJson, boolean encryptPayload) {
         try {
             String payload =
                     encryptPayload ? encrypt(modelJson) : modelJson;
@@ -497,7 +588,7 @@ public final class PublicEdgeFeedHelper {
             EncreptionRequest enc = new EncreptionRequest();
             enc.setData(payload);
             enc.setPublicEdgePlainPayload(!encryptPayload);
-            enc.setShow_ads(true);
+            stampEdgeFeedAdEnvelope(context, enc);
             return enc;
         } catch (Exception e) {
             Logone.w(e, TAG + " wrap payload failed");
@@ -595,7 +686,7 @@ public final class PublicEdgeFeedHelper {
      */
     /** Monitoring beacons: Main uses 0,0; Local uses saved state/district. */
     public static int edgeBeaconStateId(@NonNull Context context, int categoryId) {
-        if (categoryId == -1) {
+        if (categoryId == -1 || categoryId > 0) {
             return SharedPrefsData.getInt(
                     context, Constants.StateID, Constants.PREF_NAME);
         }
@@ -603,7 +694,7 @@ public final class PublicEdgeFeedHelper {
     }
 
     public static int edgeBeaconDistId(@NonNull Context context, int categoryId) {
-        if (categoryId == -1) {
+        if (categoryId == -1 || categoryId > 0) {
             return SharedPrefsData.getInt(
                     context, Constants.Selected_Distric_Id, Constants.PREF_NAME);
         }

@@ -5,7 +5,6 @@ import android.graphics.Color;
 import android.graphics.Typeface;
 import android.os.Handler;
 import android.os.Looper;
-import android.os.SystemClock;
 import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.View;
@@ -22,8 +21,11 @@ import com.anyNews.anynews.BuildConfig;
 import com.anyNews.anynews.Pojo.PublicEdgeFeedResponse;
 
 import java.lang.ref.WeakReference;
+import java.net.HttpURLConnection;
 import java.util.ArrayDeque;
 import java.util.Locale;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import okhttp3.Headers;
 import okhttp3.HttpUrl;
@@ -47,20 +49,19 @@ public final class EdgeDebugHud {
     private static final int COLOR_EDGE_HIT = Color.parseColor("#3DDC84");
     private static final int COLOR_WARNING = Color.parseColor("#FFB020");
     private static final int COLOR_ORIGIN = Color.parseColor("#FF5555");
+    private static final int COLOR_AD_LOADED = Color.parseColor("#3DDC84");
+    private static final int COLOR_AD_FAILED = Color.parseColor("#FF6B6B");
 
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
     private static final ArrayDeque<HudLine> LINES = new ArrayDeque<>(MAX_LINES);
+    private static final Pattern AD_FAIL_POS =
+            Pattern.compile("(?:AdMob|Facebook) onAdFailed pos=(\\d+)");
 
     @Nullable private static WeakReference<Activity> hostRef;
     @Nullable private static FrameLayout overlayHost;
     @Nullable private static LinearLayout linesContainer;
     @Nullable private static String stagedFeedSource;
     @Nullable private static HudTone stagedFeedTone;
-
-  /** Suppress duplicate AdMob HUD lines for the same seat within one settle window. */
-  private static final long AD_HUD_DEDUPE_MS = 4_000L;
-  @Nullable private static String lastAdHudDedupeKey;
-  private static long lastAdHudDedupeAtUptimeMs;
 
     private EdgeDebugHud() {
     }
@@ -89,40 +90,7 @@ public final class EdgeDebugHud {
         if (!isEnabled() || TextUtils.isEmpty(line)) {
             return;
         }
-        if (shouldSkipDuplicateAdHudLine(line)) {
-            return;
-        }
-        enqueue(line, HudTone.NORMAL);
-    }
-
-    private static boolean shouldSkipDuplicateAdHudLine(@NonNull String line) {
-        if (!line.startsWith("AdMob ") && !line.startsWith("Facebook ")) {
-            return false;
-        }
-        String key = line;
-        int reqIdx = line.indexOf("reqPos=");
-        if (reqIdx >= 0) {
-            int end = reqIdx + "reqPos=".length();
-            while (end < line.length()) {
-                char c = line.charAt(end);
-                if (c < '0' || c > '9') {
-                    break;
-                }
-                end++;
-            }
-            if (end > reqIdx + "reqPos=".length()) {
-                key = line.substring(0, reqIdx) + "reqPos="
-                        + line.substring(reqIdx + "reqPos=".length(), end);
-            }
-        }
-        long now = SystemClock.uptimeMillis();
-        if (key.equals(lastAdHudDedupeKey)
-                && (now - lastAdHudDedupeAtUptimeMs) < AD_HUD_DEDUPE_MS) {
-            return true;
-        }
-        lastAdHudDedupeKey = key;
-        lastAdHudDedupeAtUptimeMs = now;
-        return false;
+        enqueue(line, toneForAdHudLine(line));
     }
 
     public static void notifyR2FeedGet(@Nullable String url, @Nullable okhttp3.Headers headers) {
@@ -136,6 +104,44 @@ public final class EdgeDebugHud {
                         ? "R2 GET " + url + ageSuffix
                         : "R2 GET " + cf.trim().toUpperCase(Locale.US) + ageSuffix + " " + url;
         enqueue(msg, toneForCfCacheStatus(cf));
+    }
+
+    /** Image or progressive video URL fetch (UIL / manual) — CF + R2/OCI proxy cache. */
+    public static void notifyMediaHttp(
+            @Nullable String url, @Nullable HttpURLConnection connection, boolean video) {
+        if (!isEnabled() || TextUtils.isEmpty(url) || connection == null) {
+            return;
+        }
+        if (!isMediaCdnUrl(url)) {
+            return;
+        }
+        String cf = connection.getHeaderField("CF-Cache-Status");
+        if (cf == null) {
+            cf = connection.getHeaderField("cf-cache-status");
+        }
+        String kind = mediaStorageKind(url, connection);
+        String path = mediaShortPath(url);
+        String kindLabel = video ? "Video" : "Img";
+        String msg =
+                kindLabel
+                        + " "
+                        + kind
+                        + " "
+                        + (TextUtils.isEmpty(cf)
+                                ? "—"
+                                : cf.trim().toUpperCase(Locale.US))
+                        + " "
+                        + path;
+        enqueue(msg, toneForCfCacheStatus(cf));
+    }
+
+    public static void notifyMediaVideoUrl(@Nullable String url) {
+        if (!isEnabled() || TextUtils.isEmpty(url) || !isMediaCdnUrl(url)) {
+            return;
+        }
+        String path = mediaShortPath(url);
+        String kind = url.toLowerCase(Locale.US).contains("/oci/") ? "R2" : "OCI";
+        enqueue("Video " + kind + " (Exo) " + path, HudTone.NORMAL);
     }
 
     @NonNull
@@ -196,7 +202,8 @@ public final class EdgeDebugHud {
             }
             Headers headers = response != null ? response.headers() : request.headers();
             String method = request.method();
-            HttpLine built = buildHttpLine(url, path, method, headers);
+            int status = response != null ? response.code() : 0;
+            HttpLine built = buildHttpLine(url, path, method, headers, status);
             enqueue(built.text, built.tone);
         } catch (Exception ignored) {
         }
@@ -317,6 +324,21 @@ public final class EdgeDebugHud {
     private static void enqueue(@NonNull String line, @NonNull HudTone tone) {
         MAIN.post(
                 () -> {
+                    HudLine tail = LINES.peekLast();
+                    if (tail != null && tail.text.equals(line)) {
+                        return;
+                    }
+                    if (tone == HudTone.AD_FAILED) {
+                        String pos = adFailSeatPos(line);
+                        if (pos != null) {
+                            for (HudLine existing : LINES) {
+                                if (existing.tone == HudTone.AD_FAILED
+                                        && pos.equals(adFailSeatPos(existing.text))) {
+                                    return;
+                                }
+                            }
+                        }
+                    }
                     while (LINES.size() >= MAX_LINES) {
                         LINES.pollFirst();
                     }
@@ -434,10 +456,24 @@ public final class EdgeDebugHud {
             @NonNull HttpUrl url,
             @NonNull String path,
             @NonNull String method,
-            @Nullable Headers headers) {
+            @Nullable Headers headers,
+            int httpStatus) {
         String shortPath = shortenPath(path);
         String served = resolveServedBy(path, method, headers, url);
-        String text = shortPath + " · served by: " + served;
+        String host = url.host();
+        if (host != null && host.length() > 28) {
+            host = "…" + host.substring(host.length() - 25);
+        }
+        String methodUpper = method.toUpperCase(Locale.US);
+        String statusPart = httpStatus > 0 ? " " + httpStatus : "";
+        String text =
+                methodUpper
+                        + statusPart
+                        + " "
+                        + (TextUtils.isEmpty(host) ? "" : host + " · ")
+                        + shortPath
+                        + " · "
+                        + served;
         HudTone tone = toneForHttp(url, path, method, headers, served);
         return new HttpLine(text, tone);
     }
@@ -536,6 +572,10 @@ public final class EdgeDebugHud {
             return toneForCfCacheStatus(
                     firstHeader(headers, "CF-Cache-Status", "cf-cache-status"));
         }
+        if (isMediaCdnHost(host)) {
+            return toneForCfCacheStatus(
+                    firstHeader(headers, "CF-Cache-Status", "cf-cache-status"));
+        }
         String cf = firstHeader(headers, "CF-Cache-Status", "cf-cache-status");
         if ("HIT".equalsIgnoreCase(cf)) {
             return HudTone.EDGE_HIT;
@@ -594,6 +634,66 @@ public final class EdgeDebugHud {
         return false;
     }
 
+    private static boolean isMediaCdnUrl(@Nullable String url) {
+        if (TextUtils.isEmpty(url)) {
+            return false;
+        }
+        try {
+            HttpUrl parsed = HttpUrl.parse(url);
+            return parsed != null && isMediaCdnHost(parsed.host());
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    private static boolean isMediaCdnHost(@Nullable String host) {
+        if (TextUtils.isEmpty(host)) {
+            return false;
+        }
+        String h = host.toLowerCase(Locale.US);
+        return h.equals("media.anynews.co.in")
+                || h.equals("r2media.anynews.co.in")
+                || h.equals("media-dev.anynews.co.in")
+                || h.contains("objectstorage.");
+    }
+
+    @NonNull
+    private static String mediaStorageKind(
+            @NonNull String url, @Nullable HttpURLConnection connection) {
+        String lower = url.toLowerCase(Locale.US);
+        if (lower.contains("/oci/")) {
+            if (connection != null
+                    && !TextUtils.isEmpty(connection.getHeaderField("X-R2-Proxy-Cache"))) {
+                return "R2";
+            }
+            return "R2";
+        }
+        if (lower.contains("/n/") && lower.contains("/o/")) {
+            return "OCI";
+        }
+        if (lower.contains("objectstorage.")) {
+            return "OCI";
+        }
+        return "Media";
+    }
+
+    @NonNull
+    private static String mediaShortPath(@NonNull String url) {
+        try {
+            HttpUrl u = HttpUrl.parse(url);
+            if (u == null) {
+                return url;
+            }
+            String path = u.encodedPath();
+            if (path.length() > 36) {
+                return "…" + path.substring(path.length() - 33);
+            }
+            return path;
+        } catch (Exception ignored) {
+            return url;
+        }
+    }
+
     private static boolean isR2FeedHost(@Nullable String host) {
         if (TextUtils.isEmpty(host)) {
             return false;
@@ -639,10 +739,35 @@ public final class EdgeDebugHud {
                 return COLOR_ORIGIN;
             case WARNING:
                 return COLOR_WARNING;
+            case AD_LOADED:
+                return COLOR_AD_LOADED;
+            case AD_FAILED:
+                return COLOR_AD_FAILED;
             case NORMAL:
             default:
                 return COLOR_NORMAL;
         }
+    }
+
+    @Nullable
+    private static String adFailSeatPos(@NonNull String line) {
+        Matcher m = AD_FAIL_POS.matcher(line);
+        return m.find() ? m.group(1) : null;
+    }
+
+    @NonNull
+    private static HudTone toneForAdHudLine(@NonNull String line) {
+        String lower = line.toLowerCase(Locale.US);
+        if (lower.contains("onnativeadloaded")
+                || lower.contains("onadloaded pos=")
+                || lower.contains("facebook onadloaded")) {
+            return HudTone.AD_LOADED;
+        }
+        if (lower.contains("onadfailed")
+                || lower.contains("facebook onadfailed")) {
+            return HudTone.AD_FAILED;
+        }
+        return HudTone.NORMAL;
     }
 
     @NonNull
@@ -694,7 +819,9 @@ public final class EdgeDebugHud {
         NORMAL,
         EDGE_HIT,
         WARNING,
-        ORIGIN
+        ORIGIN,
+        AD_LOADED,
+        AD_FAILED
     }
 
     private static final class HudLine {

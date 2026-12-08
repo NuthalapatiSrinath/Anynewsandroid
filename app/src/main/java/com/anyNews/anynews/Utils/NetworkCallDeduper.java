@@ -22,6 +22,11 @@ public final class NetworkCallDeduper {
     private NetworkCallDeduper() {
     }
 
+    /** True while an identical keyed call is still in flight (coalesced waiters). */
+    public static boolean isInFlight(@NonNull String key) {
+        return waiters.containsKey(key);
+    }
+
     @SuppressWarnings({"unchecked", "rawtypes"})
     public static <T> void enqueueUnique(@NonNull String key,
                                          @NonNull Call<T> call,

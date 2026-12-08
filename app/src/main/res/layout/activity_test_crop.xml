@@ -212,7 +212,7 @@
 
 
                     <LinearLayout
-                        android:id="@+id/full_image_whatsapp"
+                        android:id="@+id/mute_video_controls_row"
                         android:layout_width="wrap_content"
                         android:layout_height="45dp"
                         android:layout_marginTop="20dp"

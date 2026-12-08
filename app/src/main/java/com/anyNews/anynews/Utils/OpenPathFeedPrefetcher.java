@@ -134,10 +134,9 @@ public final class OpenPathFeedPrefetcher {
                                             response.body(), 0L)) {
                                 Logone.w(
                                         TAG,
-                                        "early edge reject → POST: "
+                                        "early edge reject (Home owns List): "
                                                 + PublicEdgeFeedHelper.describeEdgeReject(
                                                         response, 0L));
-                                enqueuePostFallback(app, langId);
                                 return;
                             }
                             EdgeDebugHud.notifyPublicFeedResponse(c, response);
@@ -162,22 +161,18 @@ public final class OpenPathFeedPrefetcher {
                         } catch (Exception e) {
                             Logone.w(e, TAG + " edge save failed");
                         }
-                        // Soft-fail → encrypted POST.
-                        enqueuePostFallback(app, langId);
                     }
 
                     @Override
                     public void onFailure(
                             @NonNull Call<PublicEdgeFeedResponse> c,
                             @NonNull Throwable t) {
-                        Logone.w(t, TAG + " early edge failed");
-                        enqueuePostFallback(app, langId);
+                        Logone.w(t, TAG + " early edge failed (Home owns List)");
                     }
                 });
             if (edgeCall != null) {
                 return;
             }
-            enqueuePostFallback(app, langId);
         } catch (Exception e) {
             Logone.w(e, TAG + " enqueue failed");
             launched.set(false);

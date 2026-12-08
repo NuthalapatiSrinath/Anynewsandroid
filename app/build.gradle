@@ -120,8 +120,18 @@ android {
         // 611: Phase B push tray + rec news overlay tab hide (team release; HUD off)
         // 612: ad seat layout — revert WIP weights; overlay INVISIBLE nav; MATCH_PARENT ad card
         // 613: Home open — bind legacy App.getContext; LocalBroadcastManager uses application context
-        versionCode 613
-        versionName "3.42.131"
+        // 614: local last_startup_crash.txt + Toast path on next launch (no ADB); bind App context before super.onCreate
+        // 615: API 24–30 skip installSplashScreen (Moto Android 10 splash_screen_view inflate crash)
+        // 616: team release — EDGE/DEV_EDGE HUD on; HTTP lines show method + host + status
+        // 617: splash API31+ installSplashScreen; ads v613 revert; share fixes; HUD; WhatsApp likes removed
+        // 618: fresh release APK (versionCode bump from 617)
+        // 620: native ad icon/headline/rating row (Way2-style info block below media)
+        // 621: compact Way2 native — fixed 121dp MediaView, shrink ad seat chrome
+        // 622: video share — link + poster with play overlay (not full MP4)
+        // 623: release — Way2 native ads UI, fuel tile sync, share fixes + working-tree dev changes
+        // 624: gold Gemini — feed poll prefs refresh, history union, hub gold listener
+        versionCode 626
+        versionName "3.42.141"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         renderscriptTargetApi 33
         renderscriptSupportModeEnabled true
@@ -166,8 +176,8 @@ android {
             // Dev debug: Firebase post_view on flip (no /views/batch). release stays batch until prod promote.
             buildConfigField "boolean", "IMPRESSIONS_SERVER_BATCH_ENABLED", "false"
             buildConfigField "boolean", "PUBLIC_EDGE_TELEMETRY", "true"
-            buildConfigField "boolean", "EDGE_DEBUG_HUD", "true"
-            buildConfigField "boolean", "DEV_EDGE_HUD", "true"
+            buildConfigField "boolean", "EDGE_DEBUG_HUD", "false"
+            buildConfigField "boolean", "DEV_EDGE_HUD", "false"
             // Dev: skip all POST /app/v3/session (open/close/heartbeat); keep local sessionId for views batch.
             buildConfigField "boolean", "SESSION_NETWORK_DISABLED", "true"
             buildConfigField "boolean", "USE_R2_MAIN_FEED", "true"

@@ -146,8 +146,11 @@ import com.anyNews.anynews.Utils.Allsharedpreference;
 import com.anyNews.anynews.Utils.ArticleTtsHelper;
 import com.anyNews.anynews.Utils.CommonMethods;
 import com.anyNews.anynews.Utils.Constants;
+import com.anyNews.anynews.Utils.DailyUpdatesConfigHelper;
 import com.anyNews.anynews.Utils.DistrictLabelHelper;
 import com.anyNews.anynews.Utils.FeedAdConfig;
+import com.anyNews.anynews.Utils.LocalUpdatesConfigHelper;
+import com.anyNews.anynews.Utils.TtdConfigHelper;
 import com.anyNews.anynews.Utils.FeedEndHelper;
 import com.anyNews.anynews.Utils.FirebaseAnalyticsJSON;
 import com.anyNews.anynews.Utils.FlipAdWorkGate;
@@ -206,6 +209,7 @@ import com.google.android.gms.ads.ResponseInfo;
 import com.google.android.gms.ads.interstitial.InterstitialAd;
 import com.google.android.gms.ads.interstitial.InterstitialAdLoadCallback;
 import com.google.android.gms.ads.nativead.NativeAd;
+import com.google.android.gms.ads.nativead.NativeAdOptions;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
@@ -915,6 +919,17 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
     private static final long FEED_NATIVE_AD_MAX_AGE_MS = 60L * 60L * 1000L;
     private final Handler adSeatRefreshHandler = new Handler(Looper.getMainLooper());
     private final Runnable adSeatRefreshRunnable = this::onAdSeatStayRefreshTick;
+    /** Coalesce prefetch load + settle + onNativeAdLoaded rebinds (ads_screen flash guard). */
+    private static final long ADS_SCREEN_REBIND_DEBOUNCE_MS = 120L;
+    private int adsScreenRebindPendingReqPos = -1;
+    private final Runnable adsScreenRebindDebouncedRunnable =
+            () -> {
+                final int reqPos = adsScreenRebindPendingReqPos;
+                adsScreenRebindPendingReqPos = -1;
+                if (reqPos > 0) {
+                    rebindAdsScreenAfterNativeLoadImmediate(reqPos);
+                }
+            };
     /** At most one AdLoader in flight per feed {@code ad_req_position}. */
     private final HashSet<Integer> feedNativeAdSeatsInFlight = new HashSet<>();
     /**
@@ -2584,26 +2599,11 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
         return reqPos > 0 && isFeedNativeSeatRequestInFlight(reqPos);
     }
 
-    /** Legacy pool keys before seatReqPositionForListIndex (list index 2 used as reqPos 2). */
-    private static int feedNativePoolAliasReqPos(int reqPos) {
-        if (reqPos == 1) {
-            return 2;
-        }
-        if (reqPos == 2) {
-            return 1;
-        }
-        return -1;
-    }
-
     private boolean feedNativePoolContains(int reqPos) {
         if (nativeGoogleAdArray == null) {
             return false;
         }
-        if (nativeGoogleAdArray.contains(reqPos)) {
-            return true;
-        }
-        int alias = feedNativePoolAliasReqPos(reqPos);
-        return alias > 0 && nativeGoogleAdArray.contains(alias);
+        return nativeGoogleAdArray.contains(reqPos);
     }
 
     private boolean isFeedNativeSeatLoaded(int reqPos) {
@@ -2624,15 +2624,7 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
 
     @Nullable
     private static FlipGoogleNativeAds findFeedNativePoolEntry(int reqPos) {
-        FlipGoogleNativeAds hit = findFeedNativePoolEntryExact(reqPos);
-        if (hit != null) {
-            return hit;
-        }
-        int alias = feedNativePoolAliasReqPos(reqPos);
-        if (alias > 0) {
-            return findFeedNativePoolEntryExact(alias);
-        }
-        return null;
+        return findFeedNativePoolEntryExact(reqPos);
     }
 
     @Nullable
@@ -2940,6 +2932,18 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
                             object.put("adCode", loadUnitId);
                             object.put("adPos", ad_req_position);
                             adError=object.toString();
+                            Log.d(
+                                    "AnyNewsFlipAd",
+                                    "AdMob LoadAdError pos="
+                                            + ad_req_position
+                                            + " unit=…"
+                                            + feedAdUnitHudTail(loadUnitId)
+                                            + " code="
+                                            + errorCode
+                                            + " domain="
+                                            + errorDomain
+                                            + " msg="
+                                            + errorMessage);
                             flipAdLog("AdMob onAdFailed pos=" + ad_req_position
                                     + " unit=…" + feedAdUnitHudTail(loadUnitId)
                                     + " code=" + errorCode + " msg=" + errorMessage);
@@ -2977,6 +2981,11 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
                         showLog(TAG+  "onAdOpened: ");
                     }
                 })
+                .withNativeAdOptions(
+                        new NativeAdOptions.Builder()
+                                .setAdChoicesPlacement(NativeAdOptions.ADCHOICES_TOP_RIGHT)
+                                .setMediaAspectRatio(NativeAdOptions.NATIVE_MEDIA_ASPECT_RATIO_ANY)
+                                .build())
                 .forNativeAd(new NativeAd.OnNativeAdLoadedListener() {
                     @Override
                     public void onNativeAdLoaded(@NonNull NativeAd nativeAd) {
@@ -3140,6 +3149,16 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
         if (isFinishing() || isDestroyed()) {
             return;
         }
+        adsScreenRebindPendingReqPos = reqPos;
+        adSeatRefreshHandler.removeCallbacks(adsScreenRebindDebouncedRunnable);
+        adSeatRefreshHandler.postDelayed(
+                adsScreenRebindDebouncedRunnable, ADS_SCREEN_REBIND_DEBOUNCE_MS);
+    }
+
+    private void rebindAdsScreenAfterNativeLoadImmediate(final int reqPos) {
+        if (isFinishing() || isDestroyed()) {
+            return;
+        }
         Runnable paint = new Runnable() {
             @Override
             public void run() {
@@ -3190,9 +3209,6 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
                                         .onConsumed(adType, unit, reqPos);
                             } catch (Exception ignored) {
                             }
-                        }
-                        if (adapter != null) {
-                            adapter.resumeGoogleNativeOnVisibleAdSeat();
                         }
                     }
                 } catch (Exception e) {
@@ -7780,6 +7796,7 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
                                 video,
                                 flashNewsModeActive)
                         && feedCurrentPage <= 1
+                        && !(special && (reqPos == 3 || feedCurrentPage > 0))
                         && !shareOnlySticky
                         && SHARE_ID <= 0L
                         && !isShareResolvePending();
@@ -8602,13 +8619,14 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
                     }
                     return;
                 }
-                if (PublicEdgeFeedHelper.isPublicFeedGetInFlight(
-                        getApplicationContext(),
-                        category_id,
-                        edgePage,
-                        edgePinPostId,
-                        special,
-                        flashNewsModeActive)) {
+                if (reqPos != 3
+                        && PublicEdgeFeedHelper.isPublicFeedGetInFlight(
+                                getApplicationContext(),
+                                category_id,
+                                edgePage,
+                                edgePinPostId,
+                                special,
+                                flashNewsModeActive)) {
                     showLog(
                             "public edge coalesced — skip List POST cat="
                                     + category_id
@@ -9102,6 +9120,96 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
         }
     }
 
+    /**
+     * Live Daily Updates + Birthday kill switches from every successful feed poll.
+     * Null fields leave splash cache (error envelopes omit these keys on purpose).
+     * When Daily Updates is open, reflow cards so master OFF hides immediately.
+     */
+    private void applyDailyUpdatesHubPollConfig(@Nullable EncreptionRequest enc) {
+        if (enc == null) return;
+        try {
+            if (enc.hasEnable_birthday_special()) {
+                ProfileHubConfigHelper.saveBirthdaySpecialEnabled(
+                        this, enc.getEnable_birthday_special());
+            }
+            if (enc.hasBirthday_template_id()) {
+                ProfileHubConfigHelper.saveBirthdayTemplate(
+                        this,
+                        enc.getBirthday_template_id(),
+                        enc.hasBirthday_template_image_url()
+                                ? enc.getBirthday_template_image_url()
+                                : "");
+            }
+            if (enc.hasEnable_become_a_reporter()) {
+                ProfileHubConfigHelper.saveBecomeAReporterEnabled(
+                        this, enc.getEnable_become_a_reporter());
+            }
+            if (enc.getBecome_a_reporter_not_hiring_messages() != null) {
+                ProfileHubConfigHelper.saveNotHiringMessages(
+                        this, enc.getBecome_a_reporter_not_hiring_messages());
+            }
+            if (enc.getBecome_a_reporter_hiring_messages() != null) {
+                ProfileHubConfigHelper.saveHiringMessages(
+                        this, enc.getBecome_a_reporter_hiring_messages());
+            }
+            if (enc.getBecome_a_reporter_language_ids() != null
+                    || enc.getBecome_a_reporter_state_ids() != null
+                    || enc.getBecome_a_reporter_dist_ids() != null) {
+                ProfileHubConfigHelper.saveBecomeReporterTargeting(
+                        this,
+                        enc.getBecome_a_reporter_language_ids(),
+                        enc.getBecome_a_reporter_state_ids(),
+                        enc.getBecome_a_reporter_dist_ids());
+            }
+            LocalUpdatesConfigHelper.saveMasterEnabledFromPoll(
+                    this,
+                    enc.getWeather_enabled(),
+                    enc.getFuel_enabled(),
+                    enc.getGold_enabled(),
+                    enc.getJobs_enabled());
+            if (enc.getGold() != null) {
+                LocalUpdatesConfigHelper.saveGoldFromSplash(this, enc.getGold());
+            }
+            if (enc.getFuel() != null) {
+                LocalUpdatesConfigHelper.saveFuelFromSplash(this, enc.getFuel());
+            }
+            if (enc.getWeather() != null) {
+                LocalUpdatesConfigHelper.saveWeatherFromSplash(this, enc.getWeather());
+                WeatherDetailActivity.onWeatherPackUpdated();
+            }
+            if (enc.getStock_market() != null) {
+                DailyUpdatesConfigHelper.saveStockSummaryFromSplash(this, enc.getStock_market());
+            }
+            if (enc.getJobs() != null) {
+                LocalUpdatesConfigHelper.saveJobsFromSplash(this, enc.getJobs());
+            }
+            if (enc.getTtd() != null) {
+                TtdConfigHelper.saveFromSplash(this, enc.getTtd());
+            }
+            if (enc.getFlash_news() != null) {
+                DailyUpdatesConfigHelper.saveFlashHeadlinesFromSplash(this, enc.getFlash_news());
+            }
+            if (enc.getLocal_headlines() != null) {
+                DailyUpdatesConfigHelper.saveLocalHeadlinesFromSplash(this, enc.getLocal_headlines());
+            }
+            if (enc.getCalendar_panchang_source() != null) {
+                ProfileHubConfigHelper.saveCalendarPanchangSource(
+                        this, enc.getCalendar_panchang_source());
+            }
+            TtdConfigHelper.saveEnabledFromPoll(this, enc.getTtd_enabled());
+            if (enc.getDaily_updates() != null) {
+                DailyUpdatesConfigHelper.saveFromSplash(this, enc.getDaily_updates());
+            }
+            if (isDailyUpdatesMode() && dailyUpdatesController != null) {
+                try {
+                    dailyUpdatesController.onHostResume();
+                } catch (Exception ignored) {
+                }
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
     /** List/Splash envelope ad knobs (pagination + origin fallback when R2 skipped). */
     private void maybePersistFeedAdConfigFromListEnvelope(@Nullable EncreptionRequest enc) {
         if (enc == null) {
@@ -9158,6 +9266,7 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
                 EncreptionRequest encreptionRequest = response.body();
                 encreptionRequest__=encreptionRequest;
                 maybePersistFeedAdConfigFromListEnvelope(encreptionRequest);
+                applyDailyUpdatesHubPollConfig(encreptionRequest);
                 String encrpt_data =
                         encreptionRequest.isPublicEdgePlainPayload()
                                 ? encreptionRequest.getData()
@@ -9442,6 +9551,21 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
                             if (searchSession.isActive()
                                     && searchSession.onEmptyFeedResponse(reqPos)) {
                                 initialCall = true;
+                                return;
+                            }
+                            if (reqPos == 3
+                                    && isSpecialFeedActive()
+                                    && list.size() > 0
+                                    && encreptionRequest.isPublicEdgePlainPayload()) {
+                                showLog(
+                                        "special pagination: empty edge/R2 page —"
+                                                + " List_All_Articles continuum skip="
+                                                + skip
+                                                + " actual_skip="
+                                                + actual_skip);
+                                publicFeedListContinuumAfterEdgeMiss = true;
+                                enqueueListAllArticlesOrigin(
+                                        category_id, reqPos, listAllArticlesGen, true);
                                 return;
                             }
                             if (list.size() == 0) {
@@ -10229,15 +10353,14 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
                 }
             }
             if (isFeedAdSeatPoolReady(seatType, seatPos)) {
-                showLog("ad seat pool ready — skip settle loadAds reqPos=" + seatPos);
+                showLog("ad seat pool ready — in-place paint only reqPos=" + seatPos);
                 rebindAdsScreenAfterNativeLoad(seatPos);
                 scheduleAdSeatStayRefresh();
             } else if (sdkInFlight) {
-                showLog("ad seat load in-flight — skip settle loadAds reqPos=" + seatPos);
-                rebindAdsScreenAfterNativeLoad(seatPos);
+                showLog("ad seat in-flight — skip settle AdMob reqPos=" + seatPos);
                 scheduleAdSeatStayRefresh();
             } else {
-                loadAds(seatCode, seatPos, seatType);
+                showLog("ad seat empty — skip settle AdMob (prefetch-only) reqPos=" + seatPos);
                 scheduleAdSeatStayRefresh();
             }
         } else {
@@ -13491,6 +13614,10 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
         return positionx;
     }
 
+  public int visiblePostIndexForEngagement() {
+    return getVisiblePostIndex();
+  }
+
     /**
      * Play Store parity: glow footer Share only for card magazines and Magazines-category
      * specials — not every Special-tab row (full_video, normal_video, generic gallery).
@@ -13771,7 +13898,7 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
             }
         } else if (postType.equalsIgnoreCase("normal_video")
                 || postType.equalsIgnoreCase("full_video")) {
-            adapter.showVideoShareChooserForPost(positionx, flipChild);
+            adapter.toggleVideoPostShareOptions(flipChild);
         }
     }
 

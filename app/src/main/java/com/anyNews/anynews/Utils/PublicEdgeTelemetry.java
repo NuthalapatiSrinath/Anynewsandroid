@@ -214,7 +214,8 @@ public final class PublicEdgeTelemetry {
         String lower = path.toLowerCase(Locale.US);
         if (lower.contains("/public/splash")) return "splash";
         if (lower.contains("/public/daily_updates")
-                || lower.contains("/public/daily/lang")) return "daily_updates";
+                || lower.contains("/public/daily/lang")
+                || lower.contains("/daily/lang/")) return "daily_updates";
         if (lower.contains("/public/flash/")) return "flash";
         if (lower.contains("/public/special/")) return "special";
         if (lower.contains("/public/local/")) return "main";

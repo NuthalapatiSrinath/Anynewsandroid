@@ -284,6 +284,12 @@ public interface APIService {
      * Prefer for main/local flip reads; keep List_All_Articles for search/special/flash
      * and as soft fallback when this misses.
      */
+    /** Single shared article (any language) — R2 share-open pin; pairs with main R2 page/0. */
+    @GET("app/{version}/public/post/{post_id}")
+    Call<com.anyNews.anynews.Pojo.PublicEdgeFeedResponse> Public_Post(
+            @Path("version") String version,
+            @Path("post_id") long postId);
+
     @GET("app/{version}/public/feed")
     Call<com.anyNews.anynews.Pojo.PublicEdgeFeedResponse> Public_Feed(
             @Path("version") String version,
@@ -306,6 +312,16 @@ public interface APIService {
     Call<com.anyNews.anynews.Pojo.PublicEdgeFeedResponse> Public_Feed_Local(
             @Path("version") String version,
             @Path("language_id") int languageId,
+            @Path("state_id") int stateId,
+            @Path("dist_id") int distId,
+            @Path("page") int page);
+
+    /** Profile category feeds — geo-scoped twin per lang/state/dist/category (CF-cacheable). */
+    @GET("app/{version}/public/category/lang/{language_id}/cat/{category_id}/state/{state_id}/dist/{dist_id}/page/{page}")
+    Call<com.anyNews.anynews.Pojo.PublicEdgeFeedResponse> Public_Feed_Category(
+            @Path("version") String version,
+            @Path("language_id") int languageId,
+            @Path("category_id") int categoryId,
             @Path("state_id") int stateId,
             @Path("dist_id") int distId,
             @Path("page") int page);
@@ -430,6 +446,10 @@ public interface APIService {
 
     @POST("app/{version}/ack_notification_reprompt")
     Call<EncreptionRequest>ack_notification_reprompt(@Path("version") String version, @Body JsonObject body);
+
+    /** Push-open accounting when feed lands from R2 (no List_All_Articles). */
+    @POST("app/{version}/Push_Open_Ack")
+    Call<EncreptionRequest> Push_Open_Ack(@Path("version") String version, @Body JsonObject body);
 
     @POST("app/{version}/log_notification_permission_ask")
     Call<EncreptionRequest>log_notification_permission_ask(@Path("version") String version, @Body JsonObject body);

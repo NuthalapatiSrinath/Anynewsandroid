@@ -5,13 +5,10 @@ import android.content.Context;
 import androidx.annotation.Nullable;
 
 /**
- * Likes-row and full-post side WhatsApp (icon and count). Not the footer icon.
+ * Full-post side-menu WhatsApp (icon and count). Not the footer or half likes row.
  *
- * <p>New APK reads {@code action_row_whatsapp_half_enabled} (half videos and
- * half articles) and {@code action_row_whatsapp_full_enabled} (full image,
- * full video, and any other card that uses that same side icon). If a
- * splash or feed payload only has the legacy {@code action_row_whatsapp_enabled},
- * both sides follow it. Default ON.
+ * <p>Reads {@code action_row_whatsapp_full_enabled}. If splash or feed payload only has
+ * the legacy {@code action_row_whatsapp_enabled}, full cards follow it. Default ON.
  */
 public final class ActionRowWhatsappConfig {
 
@@ -21,17 +18,16 @@ public final class ActionRowWhatsappConfig {
     /**
      * Persist splash / session / feed-poll flags. Null fields are omitted by
      * an older server and must not wipe a cached value. A legacy-only payload
-     * copies that boolean onto both card types.
+     * copies that boolean onto full cards.
      */
     public static void saveFromServer(
             @Nullable Context context,
             @Nullable Boolean legacy,
-            @Nullable Boolean full,
-            @Nullable Boolean half) {
+            @Nullable Boolean full) {
         if (context == null) {
             return;
         }
-        if (legacy == null && full == null && half == null) {
+        if (legacy == null && full == null) {
             return;
         }
         boolean legacyOn = legacy != null
@@ -54,22 +50,9 @@ public final class ActionRowWhatsappConfig {
                     legacyOn,
                     Constants.PREF_NAME);
         }
-        if (half != null) {
-            SharedPrefsData.putBool(
-                    context,
-                    Constants.ACTION_ROW_WHATSAPP_HALF_ENABLED,
-                    Boolean.TRUE.equals(half),
-                    Constants.PREF_NAME);
-        } else if (legacy != null) {
-            SharedPrefsData.putBool(
-                    context,
-                    Constants.ACTION_ROW_WHATSAPP_HALF_ENABLED,
-                    legacyOn,
-                    Constants.PREF_NAME);
-        }
     }
 
-    /** Legacy global. Used when a split flag has never been stored on device. Default ON. */
+    /** Legacy global. Used when the full split flag has never been stored on device. Default ON. */
     public static boolean isLegacyEnabled(@Nullable Context context) {
         if (context == null) {
             return true;
@@ -81,11 +64,6 @@ public final class ActionRowWhatsappConfig {
     /** Full image, full video, and other full cards that use the side WhatsApp icon. */
     public static boolean isFullEnabled(@Nullable Context context) {
         return readSplitOrLegacy(context, Constants.ACTION_ROW_WHATSAPP_FULL_ENABLED);
-    }
-
-    /** Half videos and half articles — likes-row WhatsApp icon and count. */
-    public static boolean isHalfEnabled(@Nullable Context context) {
-        return readSplitOrLegacy(context, Constants.ACTION_ROW_WHATSAPP_HALF_ENABLED);
     }
 
     private static boolean prefsContain(@Nullable Context context, String key) {

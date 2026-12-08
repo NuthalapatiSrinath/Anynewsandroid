@@ -45,6 +45,8 @@ import com.anyNews.anynews.Utils.JobsConfigHelper;
 import com.anyNews.anynews.Utils.LanguageFeedInvalidator;
 import com.anyNews.anynews.Utils.LocalUpdatesConfigHelper;
 import com.anyNews.anynews.Utils.ModelClass;
+import com.anyNews.anynews.Utils.NetworkCallDeduper;
+import com.anyNews.anynews.Utils.R2DailyUpdatesHelper;
 import com.anyNews.anynews.Utils.SelectionListCache;
 import com.anyNews.anynews.Utils.SharedPrefsData;
 import com.anyNews.anynews.Utils.TtdConfigHelper;
@@ -114,6 +116,17 @@ public final class DailyUpdatesController {
         this.callbacks = callbacks;
         bindLabels();
         wireClicks();
+        LocalUpdatesConfigHelper.setHubFuelRefreshListener(() -> {
+            if (host.isFinishing()) return;
+            host.runOnUiThread(this::bindFuelCard);
+        });
+        LocalUpdatesConfigHelper.setHubGoldRefreshListener(() -> {
+            if (host.isFinishing()) return;
+            host.runOnUiThread(() -> {
+                bindGoldCard();
+                reflowGrid();
+            });
+        });
         bindSummariesAndGrid();
         // Content-start padding AFTER reflowGrid — reparenting must not leave XML 64dp.
         applyDynamicChrome();
@@ -140,6 +153,7 @@ public final class DailyUpdatesController {
     }
 
     public void onHostResume() {
+        resetScrollToTop();
         bindLabels();
         syncBellVisibility();
         bindSummariesAndGrid();
@@ -151,6 +165,14 @@ public final class DailyUpdatesController {
         startLiveBlink();
         applyCardBackgroundArt();
         applyRoundedCardClips();
+        resetScrollToTop();
+    }
+
+    private void resetScrollToTop() {
+        View scroll = root.findViewById(R.id.du_scroll);
+        if (scroll instanceof android.widget.ScrollView) {
+            ((android.widget.ScrollView) scroll).scrollTo(0, 0);
+        }
     }
 
     /**
@@ -490,13 +512,49 @@ public final class DailyUpdatesController {
             int languageId = SharedPrefsData.getInt(host, Constants.LanguageID, Constants.PREF_NAME);
             int stateId = SharedPrefsData.getInt(host, Constants.StateID, Constants.PREF_NAME);
             int distId = DistrictLabelHelper.getStoredDistId(host);
+            if (R2DailyUpdatesHelper.isEnabled()) {
+                R2DailyUpdatesHelper.fetchAsync(
+                        languageId,
+                        Math.max(0, stateId),
+                        Math.max(0, distId),
+                        (body, failure) -> {
+                            if (body != null) {
+                                applyPublicDailyUpdatesBody(body);
+                                // R2 can return success with a stale/partial bundle (flash
+                                // omitted when Redis missed). Play Store uses splash + this GET.
+                                if (chromeNeedsPublicDailyUpdatesSupplement()) {
+                                    fetchPublicDailyUpdatesFromApi(
+                                            languageId, stateId, distId);
+                                }
+                            } else {
+                                fetchPublicDailyUpdatesFromApi(
+                                        languageId, stateId, distId);
+                            }
+                        });
+                return;
+            }
+            fetchPublicDailyUpdatesFromApi(languageId, stateId, distId);
+        } catch (Exception e) {
+            softFallOriginDuChrome();
+        }
+    }
+
+    private void fetchPublicDailyUpdatesFromApi(
+            int languageId, int stateId, int distId) {
+        try {
             APIService api = RestApiClient.getClient().create(APIService.class);
-            api.Public_Daily_Updates(
+            Call<JsonObject> duCall = api.Public_Daily_Updates(
                     "v3",
                     Math.max(0, languageId),
                     stateId > 0 ? stateId : null,
-                    distId > 0 ? distId : null
-            ).enqueue(new Callback<JsonObject>() {
+                    distId > 0 ? distId : null);
+            String duKey = String.format(
+                    Locale.US,
+                    "public_daily_updates_v3_%d_%d_%d",
+                    Math.max(0, languageId),
+                    Math.max(0, stateId),
+                    Math.max(0, distId));
+            NetworkCallDeduper.enqueueUnique(duKey, duCall, new Callback<JsonObject>() {
                 @Override
                 public void onResponse(@NonNull Call<JsonObject> call,
                                        @NonNull Response<JsonObject> response) {
@@ -507,44 +565,10 @@ public final class DailyUpdatesController {
                         softFallOriginDuChrome();
                         return;
                     }
-                    try {
-                        if (body.has("stock_market")) {
-                            DailyUpdatesConfigHelper.saveStockSummaryFromSplash(
-                                    host, body.get("stock_market"));
-                        }
-                        if (body.has("flash_news")) {
-                            DailyUpdatesConfigHelper.saveFlashHeadlinesFromSplash(
-                                    host, body.get("flash_news"));
-                        }
-                        if (body.has("local_headlines")) {
-                            DailyUpdatesConfigHelper.saveLocalHeadlinesFromSplash(
-                                    host, body.get("local_headlines"));
-                        }
-                        if (body.has("gold")) {
-                            LocalUpdatesConfigHelper.saveGoldFromSplash(host, body.get("gold"));
-                        }
-                        if (body.has("weather")) {
-                            LocalUpdatesConfigHelper.saveWeatherFromSplash(
-                                    host, body.get("weather"));
-                        }
-                        if (body.has("fuel")) {
-                            LocalUpdatesConfigHelper.saveFuelFromSplash(host, body.get("fuel"));
-                        }
-                    } catch (Exception ignored) {
+                    applyPublicDailyUpdatesBody(body);
+                    if (chromeNeedsPublicDailyUpdatesSupplement()) {
+                        softFallOriginDuChrome();
                     }
-                    host.runOnUiThread(() -> {
-                        paintStockSummary(DailyUpdatesConfigHelper.stockSummaryJson(host));
-                        bindFlashStripVisibility();
-                        paintCachedManaTitles();
-                        bindWeatherCard();
-                        bindGoldCard();
-                        bindFuelCard();
-                        // Only List-fallback when mana still empty after edge.
-                        if (DailyUpdatesConfigHelper.isManaZillaEnabled(host)
-                                && manaTitlesMissingForCurrentDistrict()) {
-                            fetchManaHeadlines(true);
-                        }
-                    });
                 }
 
                 @Override
@@ -557,21 +581,151 @@ public final class DailyUpdatesController {
         }
     }
 
+    private void applyPublicDailyUpdatesBody(@NonNull JsonObject body) {
+        try {
+            if (body.has("stock_market")) {
+                DailyUpdatesConfigHelper.saveStockSummaryFromSplash(
+                        host, body.get("stock_market"));
+            }
+            if (body.has("flash_news")) {
+                DailyUpdatesConfigHelper.saveFlashHeadlinesFromSplash(
+                        host, body.get("flash_news"));
+            }
+            if (body.has("local_headlines")) {
+                DailyUpdatesConfigHelper.saveLocalHeadlinesFromSplash(
+                        host, body.get("local_headlines"));
+            }
+            if (body.has("gold")) {
+                LocalUpdatesConfigHelper.saveGoldFromSplash(host, body.get("gold"));
+            }
+            if (body.has("weather")) {
+                LocalUpdatesConfigHelper.saveWeatherFromSplash(
+                        host, body.get("weather"));
+            }
+            if (body.has("fuel")) {
+                LocalUpdatesConfigHelper.saveFuelFromSplash(host, body.get("fuel"));
+            }
+        } catch (Exception ignored) {
+        }
+        host.runOnUiThread(() -> {
+            paintStockSummary(DailyUpdatesConfigHelper.stockSummaryJson(host));
+            bindFlashStripVisibility();
+            paintCachedManaTitles();
+            bindWeatherCard();
+            bindGoldCard();
+            bindFuelCard();
+            if (DailyUpdatesConfigHelper.isManaZillaEnabled(host)
+                    && manaTitlesMissingForCurrentDistrict()) {
+                fetchManaHeadlines(true);
+            }
+        });
+    }
+
     private void softFallOriginDuChrome() {
         refreshStockSummaryLive();
-        if (DailyUpdatesConfigHelper.isManaZillaEnabled(host)) {
-            if (manaTitlesMissingForCurrentDistrict()) {
-                fetchManaHeadlines(true);
-            } else {
-                fetchManaHeadlines(false);
-            }
+        if (DailyUpdatesConfigHelper.isManaZillaEnabled(host)
+                && manaTitlesMissingForCurrentDistrict()) {
+            // List uses draft geo — only when edge/splash did not paint district headlines.
+            fetchManaHeadlines(true);
         }
+        if (chromeNeedsPublicDailyUpdatesSupplement()) {
+            host.runOnUiThread(this::bindFlashStripVisibility);
+        }
+    }
+
+    /**
+     * After R2 or edge GET, any hub section still empty → same origin GET Play would
+     * have received via splash {@code public/daily_updates} (not extra per-section APIs).
+     */
+    private boolean chromeNeedsPublicDailyUpdatesSupplement() {
+        if (flashHeadlinesMissing()) {
+            return true;
+        }
+        if (stockSummaryMissing()) {
+            return true;
+        }
+        if (weatherDataMissing()) {
+            return true;
+        }
+        if (fuelDataMissing()) {
+            return true;
+        }
+        if (goldDataMissing()) {
+            return true;
+        }
+        return DailyUpdatesConfigHelper.isManaZillaEnabled(host)
+                && manaTitlesMissingForCurrentDistrict();
+    }
+
+    private boolean flashHeadlinesMissing() {
+        if (!DailyUpdatesConfigHelper.isFlashNewsEnabled(host)) {
+            return false;
+        }
+        String[] heads = DailyUpdatesConfigHelper.flashHeadlines(host);
+        return heads == null || heads.length == 0;
+    }
+
+    private boolean stockSummaryMissing() {
+        if (!DailyUpdatesConfigHelper.isStockEnabled(host)) {
+            return false;
+        }
+        org.json.JSONObject o = DailyUpdatesConfigHelper.stockSummaryJson(host);
+        if (o == null) {
+            return true;
+        }
+        org.json.JSONObject nifty = o.optJSONObject("nifty");
+        org.json.JSONObject sensex = o.optJSONObject("sensex");
+        boolean haveNifty = nifty != null && nifty.has("price");
+        boolean haveSensex = sensex != null && sensex.has("price");
+        return !haveNifty && !haveSensex;
+    }
+
+    private boolean weatherDataMissing() {
+        if (!LocalUpdatesConfigHelper.isWeatherEnabled(host)) {
+            return false;
+        }
+        int stateId = SharedPrefsData.getInt(host, Constants.StateID, Constants.PREF_NAME);
+        if (stateId <= 0) {
+            return false;
+        }
+        return !LocalUpdatesConfigHelper.hasWeatherData(host);
+    }
+
+    private boolean fuelDataMissing() {
+        return LocalUpdatesConfigHelper.isFuelEnabled(host)
+                && !LocalUpdatesConfigHelper.hasFuelData(host);
+    }
+
+    private boolean goldDataMissing() {
+        return LocalUpdatesConfigHelper.isGoldEnabled(host)
+                && !LocalUpdatesConfigHelper.hasRealGoldRates(host);
+    }
+
+    /** Splash/edge local_headlines already stamped for this district (Play-equivalent teasers). */
+    private boolean hasLocalHeadlinesForDistrict(int distId) {
+        if (distId <= 0) {
+            return false;
+        }
+        int splashDist = SharedPrefsData.getInt(
+                host, Constants.DU_LOCAL_HEADLINES_DIST, Constants.PREF_NAME);
+        if (splashDist > 0 && splashDist != distId) {
+            return false;
+        }
+        String[] splash = DailyUpdatesConfigHelper.localHeadlines(host);
+        if (splash == null || splash.length == 0) {
+            return false;
+        }
+        String t0 = splash[0] != null ? splash[0].trim() : "";
+        return !t0.isEmpty();
     }
 
     /** True when Mana Zilla has no splash/cache headlines for the selected district. */
     private boolean manaTitlesMissingForCurrentDistrict() {
         try {
             int distId = DistrictLabelHelper.getStoredDistId(host);
+            if (hasLocalHeadlinesForDistrict(distId)) {
+                return false;
+            }
             TextView n1 = root.findViewById(R.id.du_mana_news1);
             TextView n2 = root.findViewById(R.id.du_mana_news2);
             boolean visible = (n1 != null && n1.getVisibility() == View.VISIBLE
@@ -586,9 +740,7 @@ public final class DailyUpdatesController {
                     && (!TextUtils.isEmpty(t1) || !TextUtils.isEmpty(t2))) {
                 return false;
             }
-            String[] splash = DailyUpdatesConfigHelper.localHeadlines(host);
-            return splash == null || splash.length == 0
-                    || (splash[0] == null || splash[0].trim().isEmpty());
+            return true;
         } catch (Exception e) {
             return true;
         }
@@ -697,15 +849,21 @@ public final class DailyUpdatesController {
             tv.setText(label + " —");
             return;
         }
-        double ch = q.optDouble("change", 0);
-        boolean up = ch >= 0;
-        String arrow = up ? "▲" : "▼";
+        double ch = q.optDouble("change", Double.NaN);
+        String arrow = "";
+        if (Double.isFinite(ch) && Math.abs(ch) >= 0.5) {
+            arrow = ch >= 0 ? " ▲" : " ▼";
+        }
         // Single line — avoids hairline / vertical clip on the right-hand text column.
-        tv.setText(String.format(Locale.US, "%s %s %s",
+        tv.setText(String.format(Locale.US, "%s %s%s",
                 label,
                 String.format(Locale.US, "%,.0f", price),
                 arrow));
-        tv.setTextColor(Color.parseColor(up ? "#FF4ADE80" : "#FFF87171"));
+        if (arrow.isEmpty()) {
+            tv.setTextColor(Color.WHITE);
+        } else {
+            tv.setTextColor(Color.parseColor(ch >= 0 ? "#FF4ADE80" : "#FFF87171"));
+        }
     }
 
     private void refreshStockSummaryLive() {
@@ -839,8 +997,6 @@ public final class DailyUpdatesController {
         if (distId > 0 && cachedDist == distId
                 && (!TextUtils.isEmpty(t1) || !TextUtils.isEmpty(t2))) {
             applyManaTitles(t1, t2);
-        } else if (!TextUtils.isEmpty(t1) || !TextUtils.isEmpty(t2)) {
-            applyManaTitles(t1, t2);
         } else {
             applyManaTitles(null, null);
         }
@@ -881,6 +1037,9 @@ public final class DailyUpdatesController {
 
     private void fetchManaHeadlines(boolean force) {
         if (manaFetchInFlight && !force) return;
+        if (!force && !manaTitlesMissingForCurrentDistrict()) {
+            return;
+        }
         final int seq = ++manaFetchSeq;
         manaFetchInFlight = true;
         if (manaFetchCall != null) {
@@ -891,11 +1050,51 @@ public final class DailyUpdatesController {
             manaFetchCall = null;
         }
 
+        final int distId = DistrictLabelHelper.getStoredDistId(host);
+        if (distId > 0) {
+            // List_All_Articles category -1 scopes by draft dist — align draft before fallback.
+            syncDraftDistrictThenList(seq, distId);
+        } else {
+            enqueueManaListRequest(seq);
+        }
+    }
+
+    private void syncDraftDistrictThenList(final int seq, final int distId) {
+        try {
+            LanguageSelectionRequest requestModel = new LanguageSelectionRequest();
+            requestModel.setDraftId(SharedPrefsData.getInt(
+                    host, Constants.DraftID, Constants.PREF_NAME));
+            requestModel.setDistId(distId);
+            EncritonRequestData enc = new EncritonRequestData();
+            enc.setData(encrypt(new Gson().toJson(requestModel)));
+            JsonObject body = new Gson().toJsonTree(enc).getAsJsonObject();
+            APIService api = RestApiClient.getClient().create(APIService.class);
+            api.Update_district("v3", body).enqueue(new Callback<EncreptionRequest>() {
+                @Override
+                public void onResponse(@NonNull Call<EncreptionRequest> call,
+                                       @NonNull Response<EncreptionRequest> response) {
+                    if (seq != manaFetchSeq) return;
+                    enqueueManaListRequest(seq);
+                }
+
+                @Override
+                public void onFailure(@NonNull Call<EncreptionRequest> call,
+                                      @NonNull Throwable t) {
+                    if (seq != manaFetchSeq) return;
+                    enqueueManaListRequest(seq);
+                }
+            });
+        } catch (Exception e) {
+            enqueueManaListRequest(seq);
+        }
+    }
+
+    /** Play parity: encrypted List_All_Articles with category_id=-1 (local desk via draft geo). */
+    private void enqueueManaListRequest(final int seq) {
         try {
             ListAllArticlesRequest requestModel = new ListAllArticlesRequest();
             requestModel.setDraftId(SharedPrefsData.getInt(
                     host, Constants.DraftID, Constants.PREF_NAME));
-            // Same filter as Local news feed (district desk).
             requestModel.setCategoryId(-1);
             requestModel.setLanguageId(SharedPrefsData.getInt(
                     host, Constants.LanguageID, Constants.PREF_NAME));
@@ -935,8 +1134,8 @@ public final class DailyUpdatesController {
                         String plain = decrypt(response.body().getData());
                         ModelClass model = new Gson().fromJson(plain, ModelClass.class);
                         String[] titles = pickTwoTitles(model);
-                        int distId = DistrictLabelHelper.getStoredDistId(host);
-                        saveManaCache(titles[0], titles[1], distId);
+                        int dist = DistrictLabelHelper.getStoredDistId(host);
+                        saveManaCache(titles[0], titles[1], dist);
                         host.runOnUiThread(() -> {
                             if (seq != manaFetchSeq) return;
                             applyManaTitles(titles[0], titles[1]);
@@ -1083,14 +1282,26 @@ public final class DailyUpdatesController {
                 }
             }
             setTrend(g24ch, gch, true, false);
-            setTrend(silverCh, LocalUpdatesConfigHelper.silverKgChange(host), true, false);
+            double sch = LocalUpdatesConfigHelper.silverKgChange(host);
+            if (!(real && skg > 0)) {
+                sch = Double.NaN;
+            }
+            if (Double.isFinite(sch)) {
+                setTrend(silverCh, sch, true, false);
+            } else if (silverCh != null && real && skg > 0) {
+                silverCh.setText("—");
+                silverCh.setVisibility(View.VISIBLE);
+                silverCh.setTextColor(Color.parseColor("#FF94A3B8"));
+            }
         } else {
             if (g24ch != null) {
                 g24ch.setText("—");
+                g24ch.setVisibility(View.VISIBLE);
                 g24ch.setTextColor(Color.parseColor("#FF94A3B8"));
             }
             if (silverCh != null) {
                 silverCh.setText("—");
+                silverCh.setVisibility(View.VISIBLE);
                 silverCh.setTextColor(Color.parseColor("#FF94A3B8"));
             }
         }
@@ -1114,11 +1325,12 @@ public final class DailyUpdatesController {
     private void setTrend(@Nullable TextView tv, double change, boolean whole,
                           boolean greenWhenDown) {
         if (tv == null) return;
-        if (!Double.isFinite(change)) {
-            tv.setText("—");
-            tv.setTextColor(Color.parseColor("#FF94A3B8"));
+        if (!Double.isFinite(change) || Math.abs(change) < 0.5) {
+            tv.setText("");
+            tv.setVisibility(View.GONE);
             return;
         }
+        tv.setVisibility(View.VISIBLE);
         boolean up = change >= 0;
         String arrow = up ? "▲ " : "▼ ";
         String num = whole

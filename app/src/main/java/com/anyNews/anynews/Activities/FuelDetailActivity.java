@@ -550,7 +550,11 @@ public class FuelDetailActivity extends AppCompatActivity {
     private java.util.List<String[]> statesWithData() {
         JSONObject root = LocalUpdatesConfigHelper.fuelJson(this);
         if (root == null) root = new JSONObject();
-        if (hasPlaces(root)) return statesFromPlaces(root);
+        if (hasPlaces(root)) {
+            java.util.List<String[]> fromPlaces = statesFromPlaces(root);
+            mergeApTgFromByState(root, fromPlaces);
+            return fromPlaces;
+        }
         JSONObject byState = root.optJSONObject("by_state");
         if (byState == null) byState = new JSONObject();
 
@@ -890,6 +894,49 @@ public class FuelDetailActivity extends AppCompatActivity {
         return byName;
     }
 
+    /** AP/TG snapshots when {@code places[]} is incomplete (splash without TG rows). */
+    private void mergeApTgFromByState(
+            @NonNull JSONObject root, @NonNull java.util.List<String[]> out) {
+        JSONObject byState = root.optJSONObject("by_state");
+        if (byState == null) return;
+        java.util.Set<String> have = new java.util.HashSet<>();
+        for (String[] row : out) have.add(row[0]);
+        String[] keys = {KEY_TG, KEY_AP};
+        String[] labels = {
+                FuelLabels.stateTelangana(this),
+                FuelLabels.stateAndhra(this)
+        };
+        java.util.List<String[]> extra = new java.util.ArrayList<>();
+        for (int i = 0; i < keys.length; i++) {
+            if (have.contains(keys[i])) continue;
+            JSONObject snap = byState.optJSONObject(keys[i]);
+            if (!snapHasPrices(snap)) continue;
+            extra.add(new String[]{keys[i], labels[i]});
+        }
+        if (extra.isEmpty()) return;
+        java.util.List<String[]> merged = new java.util.ArrayList<>();
+        for (String[] row : extra) {
+            if (KEY_TG.equals(row[0])) merged.add(row);
+        }
+        for (String[] row : extra) {
+            if (KEY_AP.equals(row[0])) merged.add(row);
+        }
+        merged.addAll(out);
+        out.clear();
+        out.addAll(merged);
+    }
+
+    @NonNull
+    private static String canonicalFuelStateKey(@NonNull String raw) {
+        String key = raw.trim().toLowerCase(java.util.Locale.US);
+        if (key.isEmpty()) return "";
+        if (KEY_TG.equals(key) || "ts".equals(key) || "telangana".equals(key)) return KEY_TG;
+        if (KEY_AP.equals(key) || "andhra".equals(key) || "andhra_pradesh".equals(key)) {
+            return KEY_AP;
+        }
+        return key;
+    }
+
     @NonNull
     private java.util.List<String[]> statesFromPlaces(@NonNull JSONObject root) {
         java.util.LinkedHashMap<String, String> labels = new java.util.LinkedHashMap<>();
@@ -898,7 +945,7 @@ public class FuelDetailActivity extends AppCompatActivity {
             JSONObject row = places.optJSONObject(i);
             if (row == null) continue;
             if (!(row.optDouble("petrol", 0) > 0) || !(row.optDouble("diesel", 0) > 0)) continue;
-            String key = row.optString("state_key", "");
+            String key = canonicalFuelStateKey(row.optString("state_key", ""));
             if (key.isEmpty() || labels.containsKey(key)) continue;
             String label = displayState(row);
             if (label.isEmpty()) label = key;
@@ -1066,6 +1113,8 @@ public class FuelDetailActivity extends AppCompatActivity {
             next.put("places", places);
             if (!remoteAt.isEmpty()) next.put("fetched_at", remoteAt);
             if (body.has("cache_date")) next.put("cache_date", body.optString("cache_date", ""));
+            JSONObject byState = body.optJSONObject("by_state");
+            if (byState != null && byState.length() > 0) next.put("by_state", byState);
             LocalUpdatesConfigHelper.saveFuelFromSplash(this, next);
             runOnUiThread(() -> {
                 if (isFinishing()) return;

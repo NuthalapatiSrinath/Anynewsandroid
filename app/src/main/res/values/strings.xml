@@ -108,6 +108,7 @@
     <string name="share_more_options">More options</string>
     <string name="share_article_subtitle">Share article link with screenshot</string>
     <string name="share_other_apps_subtitle">Share via any installed app</string>
+    <string name="share_via_anynews">Shared via AnyNews</string>
     <string name="video_status_sharing">Sharing…</string>
     <string name="video_status_downloading">Downloading…</string>
     <string name="full_video_option_dialog_title">AnyNews</string>

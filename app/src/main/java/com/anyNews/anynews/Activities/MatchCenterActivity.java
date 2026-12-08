@@ -35,6 +35,9 @@ import com.anyNews.anynews.Services.APIService;
 import com.anyNews.anynews.Services.CommonUtilities;
 import com.anyNews.anynews.Services.RestApiClient;
 import com.anyNews.anynews.Utils.LiveBadgeBlinkHelper;
+import com.anyNews.anynews.Utils.R2CricketHelper;
+
+import com.google.gson.Gson;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -2385,23 +2388,38 @@ public class MatchCenterActivity extends AppCompatActivity {
                                        @NonNull Response<CricketMatchDetailResponse> response) {
                     if (isFinishing() || !scorePageVisible) return;
                     CricketMatchDetailResponse body = response.body();
-                    if (body != null && body.getSuccess() != null && body.getSuccess()
-                            && body.getData() != null) {
-                        detail = body.getData();
-                        detailNote = null;
-                        // First load of a finished match opens on Scorecard (which
-                        // now carries the summary content). Live matches stay on Live.
-                        if (!initialTabChosen) {
-                            initialTabChosen = true;
-                            boolean completed = detail.isCompleted()
-                                    || (detail.getSummary() != null && detail.getSummary().isCompleted());
-                            if (completed) {
-                                selectTab(2);
-                                return;
-                            }
+                    if (body != null && body.getSuccess() != null && body.getSuccess()) {
+                        if (body.getData() != null) {
+                            applyDetailPayload(body.getData());
+                            return;
                         }
-                        renderCurrentTab();
-                        return;
+                        if (body.isServeFromCdn() || R2CricketHelper.isEnabled()) {
+                            R2CricketHelper.fetchMatchDetailAsync(key, (json, failure) -> runOnUiThread(() -> {
+                                if (isFinishing() || !scorePageVisible || json == null) {
+                                    if (detail == null) {
+                                        detailNote = "Scorecard is not ready yet. It will refresh while this page is open.";
+                                        renderCurrentTab();
+                                    }
+                                    return;
+                                }
+                                try {
+                                    CricketMatchDetailResponse r2 =
+                                            new Gson().fromJson(json, CricketMatchDetailResponse.class);
+                                    if (r2 != null && r2.getData() != null) {
+                                        applyDetailPayload(r2.getData());
+                                    } else if (detail == null) {
+                                        detailNote = "Scorecard is not ready yet. It will refresh while this page is open.";
+                                        renderCurrentTab();
+                                    }
+                                } catch (Exception ignored) {
+                                    if (detail == null) {
+                                        detailNote = "Scorecard is not ready yet. It will refresh while this page is open.";
+                                        renderCurrentTab();
+                                    }
+                                }
+                            }));
+                            return;
+                        }
                     }
                     if (detail == null) {
                         detailNote = "Scorecard is not ready yet. It will refresh while this page is open.";
@@ -2418,6 +2436,21 @@ public class MatchCenterActivity extends AppCompatActivity {
             });
         } catch (Exception ignored) {
         }
+    }
+
+    private void applyDetailPayload(@NonNull CricketMatchDetailResponse.Detail payload) {
+        detail = payload;
+        detailNote = null;
+        if (!initialTabChosen) {
+            initialTabChosen = true;
+            boolean completed = detail.isCompleted()
+                    || (detail.getSummary() != null && detail.getSummary().isCompleted());
+            if (completed) {
+                selectTab(2);
+                return;
+            }
+        }
+        renderCurrentTab();
     }
 
     // ---- Helpers ------------------------------------------------------------

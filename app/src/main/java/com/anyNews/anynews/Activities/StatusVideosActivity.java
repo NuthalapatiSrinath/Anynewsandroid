@@ -30,6 +30,9 @@ import com.anyNews.anynews.Services.RestApiClient;
 import com.anyNews.anynews.Utils.Constants;
 import com.anyNews.anynews.Utils.ModelClass;
 import com.anyNews.anynews.Utils.SharedPrefsData;
+import com.anyNews.anynews.Pojo.PublicEdgeFeedResponse;
+import com.anyNews.anynews.Utils.EdgeFeedPostNormalizer;
+import com.anyNews.anynews.Utils.R2StatusVideosHelper;
 import com.anyNews.anynews.Utils.StatusVideoMedia;
 import com.anyNews.anynews.Utils.StatusVideosCache;
 import com.anyNews.anynews.Utils.StatusVideosDaysConfig;
@@ -38,9 +41,12 @@ import com.bumptech.glide.load.DataSource;
 import com.bumptech.glide.load.engine.DiskCacheStrategy;
 import com.bumptech.glide.load.engine.GlideException;
 import com.bumptech.glide.request.RequestListener;
+import com.bumptech.glide.request.RequestOptions;
 import com.bumptech.glide.request.target.Target;
 import com.google.gson.Gson;
+import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
+import com.anyNews.anynews.Utils.YouTubeIdHelper;
 
 import android.graphics.drawable.Drawable;
 
@@ -153,11 +159,62 @@ public class StatusVideosActivity extends AppCompatActivity {
             seenPostIds.clear();
             adapter.notifyDataSetChanged();
         }
-        if (useStatusPackEndpoint) {
+        if (R2StatusVideosHelper.canUse()) {
+            fetchStatusVideosR2();
+        } else if (useStatusPackEndpoint) {
             fetchStatusVideosPack();
         } else {
             fetchNextSpecialPage();
         }
+    }
+
+    /** CDN/R2 page/0 — same shape as v4 status-videos snapshot; soft-fall to API pack. */
+    private void fetchStatusVideosR2() {
+        R2StatusVideosHelper.getInstance().fetchPage(this, (body, failure) -> {
+            if (isFinishing()) {
+                return;
+            }
+            if (R2StatusVideosHelper.isAcceptable(body)) {
+                List<ModelClass.Datum> videos = parseEdgePosts(body);
+                if (!videos.isEmpty()) {
+                    applyItems(videos, false);
+                    paintedFromCache = false;
+                    StatusVideosCache.save(StatusVideosActivity.this, items);
+                    finishLoading();
+                    prefetchVisibleThumbs();
+                    return;
+                }
+            }
+            showLog("StatusVideos R2 miss reason=" + failure + " → API pack");
+            if (useStatusPackEndpoint) {
+                fetchStatusVideosPack();
+            } else {
+                fetchNextSpecialPage();
+            }
+        });
+    }
+
+    @NonNull
+    private static List<ModelClass.Datum> parseEdgePosts(@Nullable PublicEdgeFeedResponse body) {
+        ArrayList<ModelClass.Datum> out = new ArrayList<>();
+        if (body == null || body.getData() == null) {
+            return out;
+        }
+        Gson gson = new Gson();
+        for (JsonElement el : body.getData()) {
+            if (el == null || !el.isJsonObject()) {
+                continue;
+            }
+            try {
+                ModelClass.Datum d = gson.fromJson(el, ModelClass.Datum.class);
+                if (d != null) {
+                    EdgeFeedPostNormalizer.normalize(d);
+                    out.add(d);
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        return out;
     }
 
     private void applyItems(List<ModelClass.Datum> next, boolean fromCache) {
@@ -168,6 +225,7 @@ public class StatusVideosActivity extends AppCompatActivity {
         if (next != null) {
             for (ModelClass.Datum d : next) {
                 if (d == null || isAd(d)) continue;
+                EdgeFeedPostNormalizer.normalize(d);
                 // Pack already curated (full_video + status_videos_only). Special
                 // fallback / stale disk still require a playable video type.
                 if (!fromCache && !useStatusPackEndpoint && !isVideoPost(d)) continue;
@@ -371,6 +429,7 @@ public class StatusVideosActivity extends AppCompatActivity {
                         if (!isPublishedInStatusWindow(d, nowMs, windowMs)) continue;
                         Long id = d.getPostId();
                         if (id != null && !seenPostIds.add(id)) continue;
+                        EdgeFeedPostNormalizer.normalize(d);
                         items.add(d);
                         pageVideoHits++;
                     }
@@ -431,12 +490,16 @@ public class StatusVideosActivity extends AppCompatActivity {
         try {
             int n = Math.min(items.size(), 6);
             for (int i = 0; i < n; i++) {
-                String url = resolveThumbnailUrl(items.get(i));
+                String url = StatusVideoMedia.resolveFeedVideoPosterUrl(items.get(i));
                 if (TextUtils.isEmpty(url)) continue;
-                Glide.with(getApplicationContext())
-                        .load(url)
-                        .diskCacheStrategy(DiskCacheStrategy.AUTOMATIC)
-                        .preload();
+                com.bumptech.glide.RequestBuilder<Drawable> req =
+                        Glide.with(getApplicationContext())
+                                .load(url)
+                                .diskCacheStrategy(DiskCacheStrategy.AUTOMATIC);
+                if (StatusVideoMedia.isStreamOnlyUrl(url)) {
+                    req = req.apply(new RequestOptions().frame(1_000_000L));
+                }
+                req.preload();
             }
         } catch (Exception ignored) {
         }
@@ -600,7 +663,92 @@ public class StatusVideosActivity extends AppCompatActivity {
     }
 
     static String resolveThumbnailUrl(ModelClass.Datum item) {
+        EdgeFeedPostNormalizer.normalize(item);
+        String poster = StatusVideoMedia.resolveFeedVideoPosterUrl(item);
+        if (!TextUtils.isEmpty(poster)) {
+            return poster;
+        }
         return StatusVideoMedia.resolveThumbnailUrl(item);
+    }
+
+    private void bindStatusVideoThumb(@NonNull ImageView thumb, @NonNull ModelClass.Datum item) {
+        EdgeFeedPostNormalizer.normalize(item);
+        thumb.setScaleType(ImageView.ScaleType.CENTER_CROP);
+
+        String posterUrl = StatusVideoMedia.resolveFeedVideoPosterUrl(item);
+        String hqFallback = null;
+        String ytId = StatusVideoMedia.resolveYoutubeId(item);
+        if (!TextUtils.isEmpty(ytId)) {
+            hqFallback = YouTubeIdHelper.hqDefaultThumbnailUrlForId(ytId);
+            if (TextUtils.isEmpty(posterUrl)) {
+                posterUrl = hqFallback;
+            }
+        }
+
+        showLog("StatusVideos bind id=" + item.getPostId()
+                + " poster=" + summarizeUrl(posterUrl)
+                + " thumb=" + summarizeUrl(item.getThumbnail())
+                + " img0=" + summarizeUrl(firstImage(item))
+                + " video=" + summarizeUrl(item.getVideoUrl()));
+
+        Glide.with(thumb.getContext()).clear(thumb);
+        if (TextUtils.isEmpty(posterUrl)) {
+            thumb.setImageDrawable(null);
+            thumb.setBackgroundResource(R.color.image_placeholder);
+            return;
+        }
+
+        final String loadUrl = posterUrl;
+        final boolean framePoster = StatusVideoMedia.isProgressiveVideoPosterUrl(loadUrl);
+        com.bumptech.glide.RequestBuilder<Drawable> req =
+                Glide.with(thumb.getContext())
+                        .load(loadUrl)
+                        .centerCrop()
+                        .placeholder(R.color.image_placeholder)
+                        .diskCacheStrategy(DiskCacheStrategy.AUTOMATIC)
+                        .dontAnimate();
+        if (framePoster) {
+            req = req.apply(new RequestOptions().frame(1_000_000L));
+        }
+        if (!TextUtils.isEmpty(hqFallback) && !hqFallback.equals(loadUrl)) {
+            req = req.error(
+                    Glide.with(thumb.getContext())
+                            .load(hqFallback)
+                            .centerCrop()
+                            .placeholder(R.color.image_placeholder)
+                            .error(R.color.image_placeholder));
+        } else {
+            req = req.error(R.color.image_placeholder);
+        }
+        req.listener(new RequestListener<Drawable>() {
+                    @Override
+                    public boolean onLoadFailed(@Nullable GlideException e, Object model,
+                            Target<Drawable> target, boolean isFirstResource) {
+                        showLog("StatusVideos glide fail id=" + item.getPostId()
+                                + " url=" + summarizeUrl(String.valueOf(model))
+                                + " err=" + (e != null ? e.getMessage() : "null"));
+                        String bitmap = StatusVideoMedia.resolveThumbnailUrl(item);
+                        if (!TextUtils.isEmpty(bitmap)
+                                && !bitmap.equals(String.valueOf(model))
+                                && !StatusVideoMedia.isStreamOnlyUrl(bitmap)) {
+                            Glide.with(thumb.getContext())
+                                    .load(StatusVideoMedia.ensureHttps(bitmap.trim()))
+                                    .centerCrop()
+                                    .error(R.color.image_placeholder)
+                                    .into(thumb);
+                            return true;
+                        }
+                        return false;
+                    }
+
+                    @Override
+                    public boolean onResourceReady(Drawable resource, Object model,
+                            Target<Drawable> target, DataSource dataSource,
+                            boolean isFirstResource) {
+                        return false;
+                    }
+                })
+                .into(thumb);
     }
 
     private static String firstImage(ModelClass.Datum item) {
@@ -653,55 +801,7 @@ public class StatusVideosActivity extends AppCompatActivity {
             }
             holder.date.setText(date != null ? date : "");
 
-            holder.thumb.setScaleType(ImageView.ScaleType.CENTER_CROP);
-            String imageUrl = resolveThumbnailUrl(item);
-            showLog("StatusVideos bind id=" + item.getPostId()
-                    + " thumb=" + summarizeUrl(imageUrl)
-                    + " raw=" + summarizeUrl(item.getThumbnail())
-                    + " img0=" + summarizeUrl(firstImage(item))
-                    + " video=" + summarizeUrl(item.getVideoUrl()));
-
-            Glide.with(holder.thumb.getContext()).clear(holder.thumb);
-            if (!TextUtils.isEmpty(imageUrl)) {
-                Glide.with(holder.thumb.getContext())
-                        .load(imageUrl)
-                        .centerCrop()
-                        .placeholder(R.color.image_placeholder)
-                        .error(R.color.image_placeholder)
-                        .diskCacheStrategy(DiskCacheStrategy.AUTOMATIC)
-                        .dontAnimate()
-                        .listener(new RequestListener<Drawable>() {
-                            @Override
-                            public boolean onLoadFailed(@Nullable GlideException e, Object model,
-                                    Target<Drawable> target, boolean isFirstResource) {
-                                showLog("StatusVideos glide fail id=" + item.getPostId()
-                                        + " url=" + summarizeUrl(String.valueOf(model))
-                                        + " err=" + (e != null ? e.getMessage() : "null"));
-                                String fallback = item.getThumbnail();
-                                if (!TextUtils.isEmpty(fallback)
-                                        && !fallback.equals(String.valueOf(model))) {
-                                    Glide.with(holder.thumb.getContext())
-                                            .load(StatusVideoMedia.ensureHttps(fallback.trim()))
-                                            .centerCrop()
-                                            .error(R.color.image_placeholder)
-                                            .into(holder.thumb);
-                                    return true;
-                                }
-                                return false;
-                            }
-
-                            @Override
-                            public boolean onResourceReady(Drawable resource, Object model,
-                                    Target<Drawable> target, DataSource dataSource,
-                                    boolean isFirstResource) {
-                                return false;
-                            }
-                        })
-                        .into(holder.thumb);
-            } else {
-                holder.thumb.setImageDrawable(null);
-                holder.thumb.setBackgroundResource(R.color.image_placeholder);
-            }
+            bindStatusVideoThumb(holder.thumb, item);
             final int pos = position;
             holder.itemView.setOnClickListener(v -> {
                 int p = holder.getBindingAdapterPosition();

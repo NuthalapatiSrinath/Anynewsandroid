@@ -247,8 +247,12 @@ public class Constants {
     public static String THEME_COLOR = "theme_color";
     public static String ALLOW_SCREEN_CAPTURE = "allow_screen_capture";
     public static String LANGUAGE_FONT_SETTINGS = "language_font_settings";
+    /** Per-language R2 typography revision (config/lang/{id}/typography.json). */
+    public static String TYPOGRAPHY_REVISION_PREFIX = "typography_revision_lang_";
     /** JSON map of custom font key → download URL (admin-uploaded TTF/OTF). */
     public static String CUSTOM_FONT_URLS = "custom_font_urls";
+    public static String ACTION_ROW_WHATSAPP_ENABLED = "action_row_whatsapp_enabled";
+    public static String ACTION_ROW_WHATSAPP_FULL_ENABLED = "action_row_whatsapp_full_enabled";
     public static String ACTION_ICON_ROW_OFFSET = "action_icon_row_offset";
     public static String ACTION_ICON_SIZE_DP = "action_icon_size_dp";
     /** Horizontal gap (dp) between article action icons. Missing pref uses 2. */
@@ -497,11 +501,16 @@ public class Constants {
      * (skip all no-fills). Admin Root_Settings.default_ad_position.
      */
     public static String DEFAULT_AD_POSITION = "default_ad_position";
+    /**
+     * Admin feed native kill switch (public splash {@code show_ads}); default true
+     * when unset. Independent of per-request List_All {@code show_ads} envelopes.
+     */
+    public static String SHOW_FEED_ADS = "show_feed_ads";
     /** Between-news format: native | interstitial (splash/session). */
     public static String FEED_AD_FORMAT = "feed_ad_format";
     /** Between-news AdMob unit ID (splash/session; Root_Settings.ad_code). */
     public static String FEED_AD_UNIT_ID = "feed_ad_unit_id";
-    /** Flip positions ahead to prefetch next native ad (default 10, 3–12). */
+    /** Flip positions ahead to prefetch next native ad (default 1, 1–12; app uses next card only). */
     public static String AD_PREFETCH_LOOKAHEAD = "ad_prefetch_lookahead";
     /** Max simultaneous native ad loads (default 4, 1–5). */
     public static String MAX_NATIVE_AD_LOADS_IN_FLIGHT = "max_native_ad_loads_in_flight";
@@ -622,16 +631,6 @@ public class Constants {
      * Not the likes-row WhatsApp.
      */
     public static String FOOTER_WHATSAPP_ICON_SIZE_DP = "footer_whatsapp_icon_size_dp";
-    /**
-     * Legacy likes-row / side WhatsApp switch. Old installs read only this.
-     * New installs use the half and full flags and fall back here when a
-     * split flag has never been stored. Default ON. Not the footer icon.
-     */
-    public static String ACTION_ROW_WHATSAPP_ENABLED = "action_row_whatsapp_enabled";
-    /** Half videos and half articles: likes-row WhatsApp icon and count. */
-    public static String ACTION_ROW_WHATSAPP_HALF_ENABLED = "action_row_whatsapp_half_enabled";
-    /** Full posts that use the side WhatsApp icon and count. */
-    public static String ACTION_ROW_WHATSAPP_FULL_ENABLED = "action_row_whatsapp_full_enabled";
     // Home bottom-nav slot visibility (admin Root_Settings; defaults true except categories).
     public static String FOOTER_SHOW_RELOAD = "footer_show_reload";
     public static String FOOTER_SHOW_SPECIAL = "footer_show_special";
@@ -836,6 +835,12 @@ public class Constants {
     // Cross-language: opening a Hindi share while LanguageID=Telugu must show the
     // Hindi post once, then continue the Telugu feed — never rewrite LanguageID.
     public static String PENDING_SHARE_POST = "pending_share_post_id";
+    /**
+     * 1 while {@code share.anynews.co.in/{code}?format=json} resolve is in flight
+     * (StartingActivity). Home must not paint plain R2 page-0 until cleared or
+     * {@link #PENDING_SHARE_POST} is written.
+     */
+    public static String PENDING_SHARE_RESOLVE = "pending_share_resolve";
     /**
      * One-shot 0-based gallery/magazine page from share deep links ({@code ?page=N}).
      * Written by StartingActivity with {@link #PENDING_SHARE_POST}; HomePage holds

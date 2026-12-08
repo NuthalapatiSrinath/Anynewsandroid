@@ -112,6 +112,32 @@ public final class VideoAutoplayConfig {
         return false;
     }
 
+    /** True after splash/feed has stored any admin autoplay key. */
+    public static boolean hasAnyServerAutoplayPref(@Nullable Context context) {
+        return prefsContain(context, Constants.VIDEO_AUTOPLAY_ENABLED)
+                || prefsContain(context, Constants.VIDEO_AUTOPLAY_FULL_ENABLED)
+                || prefsContain(context, Constants.VIDEO_AUTOPLAY_HALF_ENABLED);
+    }
+
+    /**
+     * Flip settle: admin per card type when flags exist; otherwise default ON for
+     * Exo video cards (tap-to-play is not required until server opts out).
+     */
+    public static boolean shouldAutoplayOnSettle(
+            @Nullable Context context, @Nullable String postType) {
+        if (context == null || postType == null || isUserOptOut(context)) {
+            return false;
+        }
+        if (!"full_video".equalsIgnoreCase(postType)
+                && !"normal_video".equalsIgnoreCase(postType)) {
+            return false;
+        }
+        if (shouldAutoplay(context, postType)) {
+            return true;
+        }
+        return !hasAnyServerAutoplayPref(context);
+    }
+
     private static boolean prefsContain(@Nullable Context context, String key) {
         if (context == null || key == null) {
             return false;

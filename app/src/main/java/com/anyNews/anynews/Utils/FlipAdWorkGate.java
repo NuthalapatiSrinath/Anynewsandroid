@@ -98,4 +98,9 @@ public final class FlipAdWorkGate {
   public static boolean shouldDeferAdapterNotify() {
     return shouldDeferAdWork();
   }
+
+  public static void clearInteractionGraceForForeground() {
+    flipAnimating = false;
+    lastInteractionUptimeMs = 0L;
+  }
 }

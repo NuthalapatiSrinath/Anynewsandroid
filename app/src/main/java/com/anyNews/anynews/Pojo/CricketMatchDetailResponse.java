@@ -18,12 +18,28 @@ public class CricketMatchDetailResponse implements Serializable {
     @Expose
     private Boolean success;
 
+    @SerializedName("serve_from_cdn")
+    @Expose
+    private Boolean serve_from_cdn;
+
+    @SerializedName("cdn_url")
+    @Expose
+    private String cdn_url;
+
     @SerializedName("data")
     @Expose
     private Detail data;
 
     public Boolean getSuccess() {
         return success;
+    }
+
+    public boolean isServeFromCdn() {
+        return serve_from_cdn != null && serve_from_cdn;
+    }
+
+    public String getCdn_url() {
+        return cdn_url == null ? "" : cdn_url;
     }
 
     public Detail getData() {

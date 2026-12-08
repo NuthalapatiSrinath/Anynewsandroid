@@ -7,9 +7,11 @@ import android.app.DownloadManager;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
+import android.content.ClipData;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.content.pm.ResolveInfo;
 import android.graphics.Color;
 import android.graphics.drawable.ColorDrawable;
 import android.net.Uri;
@@ -35,6 +37,10 @@ import androidx.core.content.FileProvider;
 import com.anyNews.anynews.R;
 
 import java.io.File;
+import java.io.FileInputStream;
+import java.io.InputStream;
+import java.util.List;
+import java.util.Locale;
 
 /**
  * After a video finishes downloading via {@link FlipperAdapter#downloadPDFWithProgressBar}:
@@ -183,17 +189,7 @@ public final class VideoDownloadConfirmHelper {
         try {
             ensureDownloadChannel(context);
             String mime = resolveMime(context, openUri, fileName);
-            Intent viewIntent = new Intent(Intent.ACTION_VIEW);
-            viewIntent.setDataAndType(openUri, mime);
-            viewIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
-                    | Intent.FLAG_GRANT_READ_URI_PERMISSION);
-            try {
-                context.grantUriPermission(
-                        context.getPackageName(),
-                        openUri,
-                        Intent.FLAG_GRANT_READ_URI_PERMISSION);
-            } catch (Exception ignored) {
-            }
+            Intent viewIntent = buildVideoViewIntent(context, openUri, mime);
 
             int requestCode = (int) (System.currentTimeMillis() % Integer.MAX_VALUE);
             if (requestCode == 0) {
@@ -285,19 +281,63 @@ public final class VideoDownloadConfirmHelper {
             mime = context.getContentResolver().getType(uri);
         } catch (Exception ignored) {
         }
-        if (mime == null || mime.trim().isEmpty()) {
+        if (mime == null || mime.trim().isEmpty() || "application/octet-stream".equalsIgnoreCase(mime)) {
             String ext = null;
             if (fileName != null && fileName.contains(".")) {
                 ext = fileName.substring(fileName.lastIndexOf('.') + 1);
             }
             if (ext != null) {
-                mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext.toLowerCase());
+                mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext.toLowerCase(Locale.US));
             }
+        }
+        if (fileName != null && fileName.toLowerCase(Locale.US).endsWith(".mp4")) {
+            mime = "video/mp4";
         }
         if (mime == null || mime.trim().isEmpty()) {
             mime = "video/*";
         }
         return mime;
+    }
+
+    private static Intent buildVideoViewIntent(Context context, Uri openUri, String mime) {
+        String resolvedMime = (mime != null && !mime.trim().isEmpty()) ? mime : "video/mp4";
+        Intent viewIntent = new Intent(Intent.ACTION_VIEW);
+        viewIntent.setDataAndType(openUri, resolvedMime);
+        viewIntent.addCategory(Intent.CATEGORY_DEFAULT);
+        viewIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            viewIntent.setClipData(ClipData.newUri(context.getContentResolver(), "video", openUri));
+        }
+        try {
+            PackageManager pm = context.getPackageManager();
+            List<ResolveInfo> handlers = pm.queryIntentActivities(
+                    viewIntent, PackageManager.MATCH_DEFAULT_ONLY);
+            for (ResolveInfo ri : handlers) {
+                if (ri.activityInfo != null && ri.activityInfo.packageName != null) {
+                    context.grantUriPermission(
+                            ri.activityInfo.packageName,
+                            openUri,
+                            Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                }
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "grantUriPermission for viewers failed: " + e.getMessage());
+        }
+        return viewIntent;
+    }
+
+    /** Sniff ISO-BMFF ftyp; used when reconciling saved download extension. */
+    static boolean isProgressiveMp4File(File file) {
+        if (file == null || !file.exists() || file.length() < 12) {
+            return false;
+        }
+        try (InputStream in = new FileInputStream(file)) {
+            byte[] header = new byte[12];
+            int n = in.read(header);
+            return n >= 8 && header[4] == 'f' && header[5] == 't' && header[6] == 'y' && header[7] == 'p';
+        } catch (Exception e) {
+            return false;
+        }
     }
 
     private static void ensureDownloadChannel(Context context) {

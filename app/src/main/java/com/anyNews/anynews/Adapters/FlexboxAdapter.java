@@ -80,6 +80,7 @@ public class FlexboxAdapter extends RecyclerView.Adapter<FlexboxAdapter.ViewHold
             holder.search_text.setVisibility(View.GONE);
 
             Intent intent=new Intent(context, HomePage.class);
+            intent.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP);
             intent.putExtra("EXTRA_SESSION_ID", ""+searchModel.getCategoryId());
             String catName = searchModel.getName();
             if (catName != null && !catName.trim().isEmpty()) {

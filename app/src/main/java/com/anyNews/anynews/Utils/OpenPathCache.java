@@ -220,7 +220,11 @@ public final class OpenPathCache {
         return (System.currentTimeMillis() - last) > FEED_NETWORK_MIN_INTERVAL_MS;
     }
 
-    /** Reload / intentional soft restart: next page-0 must hit network. */
+    /**
+     * Origin bust / admin invalidation only (language change, greeting slot purge).
+     * Normal open, Reload footer, and tab switches must not call this — anonymous
+     * {@code GET /public/...} should stay on CF cache keys (HIT + real Age).
+     */
     public static void forceNextFeedNetwork(Context context) {
         pendingForceFeedNetwork = true;
         if (context == null) return;
@@ -508,7 +512,7 @@ public final class OpenPathCache {
     }
 
     /** Match HomePage greeting identity without depending on applied* memory. */
-    private static boolean isGreetingJsonRow(@Nullable JsonObject o) {
+    public static boolean isGreetingJsonRow(@Nullable JsonObject o) {
         if (o == null) {
             return false;
         }

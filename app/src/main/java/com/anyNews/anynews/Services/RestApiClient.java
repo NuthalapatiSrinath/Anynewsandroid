@@ -4,6 +4,7 @@ import static com.anyNews.anynews.Utils.AppHelper.showLog;
 
 import com.anyNews.anynews.BuildConfig;
 import com.anyNews.anynews.Utils.EdgeOriginWatchInterceptor;
+import com.anyNews.anynews.Utils.PublicEdgeRequestInterceptor;
 import com.anyNews.anynews.Utils.ServerAvailabilityInterceptor;
 import com.google.gson.Gson;
 
@@ -39,6 +40,7 @@ public class RestApiClient
                 .connectTimeout(8, TimeUnit.SECONDS)
                 .writeTimeout(15, TimeUnit.SECONDS)
                 .addInterceptor(new ServerAvailabilityInterceptor())
+                .addInterceptor(new PublicEdgeRequestInterceptor())
                 // New APK only: report unexpected origin List/Flash/etc. to Admin Edge/DB watch.
                 .addInterceptor(new EdgeOriginWatchInterceptor())
                 .addNetworkInterceptor(interceptor)

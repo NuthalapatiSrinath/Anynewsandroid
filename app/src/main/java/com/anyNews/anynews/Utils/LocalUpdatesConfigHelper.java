@@ -6,6 +6,8 @@ import android.text.TextUtils;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
+import com.anyNews.anynews.Activities.GoldDetailActivity;
+
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -17,6 +19,31 @@ import org.json.JSONObject;
 public final class LocalUpdatesConfigHelper {
 
     private LocalUpdatesConfigHelper() {}
+
+    @Nullable
+    private static Runnable hubFuelRefreshListener;
+    @Nullable
+    private static Runnable hubGoldRefreshListener;
+
+    /** Daily Updates hub rebinds petrol/diesel when the cached fuel pack changes. */
+    public static void setHubFuelRefreshListener(@Nullable Runnable listener) {
+        hubFuelRefreshListener = listener;
+    }
+
+    private static void notifyHubFuelRefresh() {
+        Runnable r = hubFuelRefreshListener;
+        if (r != null) r.run();
+    }
+
+    /** Daily Updates hub rebinds gold/silver when the cached gold pack changes. */
+    public static void setHubGoldRefreshListener(@Nullable Runnable listener) {
+        hubGoldRefreshListener = listener;
+    }
+
+    private static void notifyHubGoldRefresh() {
+        Runnable r = hubGoldRefreshListener;
+        if (r != null) r.run();
+    }
 
     public static void saveWeatherFromSplash(@Nullable Context context, @Nullable Object raw) {
         saveBlob(context, raw, Constants.WEATHER_CONFIG_JSON, Constants.WEATHER_ENABLED,
@@ -34,20 +61,15 @@ public final class LocalUpdatesConfigHelper {
             }
             if (existing != null) {
                 copyFuelHistoryIfMissing(existing, o);
+                retainFuelPlacesWhenMissing(existing, o);
             }
-            // Normalize alias keys → petrol_price / diesel_price before persist.
-            double petrol = resolveFuelPrice(o, true);
-            double diesel = resolveFuelPrice(o, false);
-            if (petrol > 0 && optDouble(o, "petrol_price", 0) <= 0) {
-                o.put("petrol_price", petrol);
-            }
-            if (diesel > 0 && optDouble(o, "diesel_price", 0) <= 0) {
-                o.put("diesel_price", diesel);
-            }
+            // Hub + detail: petrol_price / diesel_price follow selected district (not splash primary).
+            stampHubHeroPrices(context, o);
             Context app = context.getApplicationContext();
             SharedPrefsData.putString(app, Constants.FUEL_CONFIG_JSON, o.toString(), Constants.PREF_NAME);
             putBool(app, Constants.FUEL_ENABLED, o.optBoolean("enabled", true));
             SharedPrefsData.putBool(app, Constants.FUEL_CONFIG_SET, true, Constants.PREF_NAME);
+            notifyHubFuelRefresh();
         } catch (Exception ignored) {
         }
     }
@@ -58,6 +80,24 @@ public final class LocalUpdatesConfigHelper {
         String exAt = existing.optString("fetched_at", "");
         if (inAt.isEmpty() || exAt.isEmpty()) return false;
         return inAt.compareTo(exAt) < 0;
+    }
+
+    /**
+     * public/daily_updates fuel is often a slim primary-city pack; keep the last
+     * {@code fuel_dataset} {@code places[]}/{@code by_state} already on the phone.
+     */
+    private static void retainFuelPlacesWhenMissing(@NonNull JSONObject from, @NonNull JSONObject to)
+            throws Exception {
+        JSONArray inPlaces = to.optJSONArray("places");
+        if (inPlaces == null || inPlaces.length() == 0) {
+            JSONArray kept = from.optJSONArray("places");
+            if (kept != null && kept.length() > 0) to.put("places", kept);
+        }
+        JSONObject inBy = to.optJSONObject("by_state");
+        if (inBy == null || inBy.length() == 0) {
+            JSONObject keptBy = from.optJSONObject("by_state");
+            if (keptBy != null && keptBy.length() > 0) to.put("by_state", keptBy);
+        }
     }
 
     /** Keep real per-district points when a feed pack has prices but no history. */
@@ -94,8 +134,104 @@ public final class LocalUpdatesConfigHelper {
     }
 
     public static void saveGoldFromSplash(@Nullable Context context, @Nullable Object raw) {
-        saveBlob(context, raw, Constants.GOLD_CONFIG_JSON, Constants.GOLD_ENABLED,
-                Constants.GOLD_CONFIG_SET);
+        if (context == null || raw == null) return;
+        try {
+            JSONObject o = toJsonObject(raw);
+            if (o == null) return;
+            JSONObject existing = goldJson(context);
+            if (existing != null && isOlderGoldSnapshot(o, existing)) {
+                return;
+            }
+            if (existing != null) {
+                retainGoldHistoryWhenSlim(existing, o);
+            }
+            Context app = context.getApplicationContext();
+            int lang = SharedPrefsData.getInt(app, Constants.LanguageID, Constants.PREF_NAME);
+            SharedPrefsData.putString(app, Constants.GOLD_CONFIG_JSON, o.toString(), Constants.PREF_NAME);
+            putBool(app, Constants.GOLD_ENABLED, o.optBoolean("enabled", true));
+            SharedPrefsData.putBool(app, Constants.GOLD_CONFIG_SET, true, Constants.PREF_NAME);
+            if (lang > 0) {
+                SharedPrefsData.putInt(app, Constants.LOCAL_UPDATES_SPLASH_LANG, lang, Constants.PREF_NAME);
+            }
+            notifyHubGoldRefresh();
+            GoldDetailActivity.onGoldPackUpdated();
+        } catch (Exception ignored) {
+        }
+    }
+
+    private static boolean isOlderGoldSnapshot(@NonNull JSONObject incoming, @NonNull JSONObject existing) {
+        String inAt = incoming.optString("fetched_at", "");
+        String exAt = existing.optString("fetched_at", "");
+        if (inAt.isEmpty() || exAt.isEmpty()) return false;
+        return inAt.compareTo(exAt) < 0;
+    }
+
+    /**
+     * Edge / feed packs often ship only the live day; keep prior {@code history[]}
+     * and union by date so the gold date picker keeps all trading days (Gemini/IBJA).
+     */
+    private static void retainGoldHistoryWhenSlim(@NonNull JSONObject from, @NonNull JSONObject to)
+            throws Exception {
+        JSONArray prior = from.optJSONArray("history");
+        JSONArray incoming = to.optJSONArray("history");
+        if (prior == null || prior.length() == 0) {
+            JSONArray h7 = from.optJSONArray("history_7day");
+            if (h7 != null && h7.length() > 0 && !to.has("history_7day")) {
+                to.put("history_7day", h7);
+            }
+            return;
+        }
+        JSONArray merged = unionGoldHistoryByDate(prior, incoming);
+        if (merged.length() > 0) {
+            to.put("history", merged);
+            to.put("history_7day", lastGoldHistoryPoints(merged, 7));
+        }
+    }
+
+    @NonNull
+    private static JSONArray unionGoldHistoryByDate(
+            @Nullable JSONArray prior, @Nullable JSONArray incoming) throws Exception {
+        java.util.LinkedHashMap<String, JSONObject> byDate = new java.util.LinkedHashMap<>();
+        appendGoldHistoryRows(byDate, prior, false);
+        appendGoldHistoryRows(byDate, incoming, true);
+        JSONArray out = new JSONArray();
+        for (JSONObject row : byDate.values()) {
+            out.put(row);
+        }
+        return out;
+    }
+
+    private static void appendGoldHistoryRows(
+            @NonNull java.util.LinkedHashMap<String, JSONObject> byDate,
+            @Nullable JSONArray rows,
+            boolean overwrite) throws Exception {
+        if (rows == null) return;
+        for (int i = 0; i < rows.length(); i++) {
+            JSONObject row = rows.optJSONObject(i);
+            if (row == null) continue;
+            String key = goldHistoryDateKey(row);
+            if (key.isEmpty()) continue;
+            if (!overwrite && byDate.containsKey(key)) continue;
+            byDate.put(key, row);
+        }
+    }
+
+    @NonNull
+    private static String goldHistoryDateKey(@NonNull JSONObject row) {
+        String d = row.optString("date", "").trim();
+        if (!d.isEmpty()) return d;
+        return row.optString("date_label", "").trim();
+    }
+
+    @NonNull
+    private static JSONArray lastGoldHistoryPoints(@NonNull JSONArray history, int n) {
+        int start = Math.max(0, history.length() - Math.max(1, n));
+        JSONArray out = new JSONArray();
+        for (int i = start; i < history.length(); i++) {
+            JSONObject row = history.optJSONObject(i);
+            if (row != null) out.put(row);
+        }
+        return out;
     }
 
     public static void saveJobsFromSplash(@Nullable Context context, @Nullable Object raw) {
@@ -263,33 +399,187 @@ public final class LocalUpdatesConfigHelper {
     }
 
     private static double resolveHubFuelPrice(@Nullable Context context, boolean petrol) {
-        JSONObject f = fuelJson(context);
-        JSONObject place = findHubPlace(context, f);
-        if (place != null) {
-            double v = optDouble(place, petrol ? "petrol" : "diesel", 0);
-            if (v <= 0) {
-                v = optDouble(place, petrol ? "petrol_price" : "diesel_price", 0);
-            }
-            if (v > 0) return v;
-        }
-        return resolveFuelPrice(f, petrol);
+        return priceFromHubRow(hubFuelRow(context, fuelJson(context)), petrol,
+                resolveFuelPrice(fuelJson(context), petrol));
     }
 
     private static double resolveHubFuelChange(@Nullable Context context, boolean petrol) {
-        JSONObject f = fuelJson(context);
-        JSONObject place = findHubPlace(context, f);
-        if (place != null) {
-            if (petrol) {
-                if (place.has("change") && !place.isNull("change")) {
-                    return optDouble(place, "change", 0);
+        return changeFromHubRow(hubFuelRow(context, fuelJson(context)), petrol,
+                resolveFuelChange(fuelJson(context), petrol));
+    }
+
+    /**
+     * Persist top-level hero ₹ so anything reading {@code petrol_price} alone
+     * matches FuelDetailActivity after the same cached pack is saved.
+     */
+    private static void stampHubHeroPrices(@Nullable Context context, @NonNull JSONObject o) {
+        if (context == null) return;
+        try {
+            JSONObject row = hubFuelRow(context, o);
+            double petrol = priceFromHubRow(row, true, 0);
+            double diesel = priceFromHubRow(row, false, 0);
+            if (petrol > 0) {
+                o.put("petrol_price", petrol);
+            }
+            if (diesel > 0) {
+                o.put("diesel_price", diesel);
+            }
+            if (row != null) {
+                if (row.has("change") && !row.isNull("change")) {
+                    o.put("petrol_change", optDouble(row, "change", 0));
                 }
-            } else if (place.has("diesel_change") && !place.isNull("diesel_change")) {
-                return optDouble(place, "diesel_change", 0);
-            } else if (place.has("change") && !place.isNull("change")) {
-                return optDouble(place, "change", 0);
+                if (row.has("diesel_change") && !row.isNull("diesel_change")) {
+                    o.put("diesel_change", optDouble(row, "diesel_change", 0));
+                } else if (row.has("change") && !row.isNull("change")) {
+                    o.put("diesel_change", optDouble(row, "change", 0));
+                }
+            }
+            if (optDouble(o, "petrol_price", 0) <= 0) {
+                double v = resolveFuelPrice(o, true);
+                if (v > 0) o.put("petrol_price", v);
+            }
+            if (optDouble(o, "diesel_price", 0) <= 0) {
+                double v = resolveFuelPrice(o, false);
+                if (v > 0) o.put("diesel_price", v);
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    private static double priceFromHubRow(
+            @Nullable JSONObject row, boolean petrol, double fallback) {
+        if (row == null) return fallback;
+        double v = optDouble(row, petrol ? "petrol" : "diesel", 0);
+        if (v <= 0) {
+            v = optDouble(row, petrol ? "petrol_price" : "diesel_price", 0);
+        }
+        return v > 0 ? v : fallback;
+    }
+
+    private static double changeFromHubRow(
+            @Nullable JSONObject row, boolean petrol, double fallback) {
+        if (row == null) return fallback;
+        if (petrol) {
+            if (row.has("change") && !row.isNull("change")) {
+                return optDouble(row, "change", 0);
+            }
+        } else if (row.has("diesel_change") && !row.isNull("diesel_change")) {
+            return optDouble(row, "diesel_change", 0);
+        } else if (row.has("change") && !row.isNull("change")) {
+            return optDouble(row, "change", 0);
+        }
+        return fallback;
+    }
+
+    /**
+     * Same row FuelDetail hero uses: {@code places[]} district, else {@code by_state}
+     * overlay, else top-level {@code cities[]}.
+     */
+    @Nullable
+    private static JSONObject hubFuelRow(@Nullable Context context, @Nullable JSONObject f) {
+        if (context == null || f == null) return null;
+        JSONObject fromPlaces = findHubPlace(context, f);
+        if (fromPlaces != null) return fromPlaces;
+
+        Context app = context.getApplicationContext();
+        JSONArray places = optArray(f, "places");
+        String stateKey = resolveUserFuelStateKey(app, f, places);
+        JSONObject snap = byStateSnapshot(f, stateKey);
+        if (snap != null) {
+            JSONObject district = findDistrictRowInCityList(app, snap.optJSONArray("cities"));
+            if (district != null) return district;
+            if ("tg".equals(canonicalFuelStateKey(stateKey))) {
+                JSONObject hyd = cityRowByEnglish(snap.optJSONArray("cities"), "hyderabad");
+                if (hyd != null) return hyd;
+            }
+            if (optDouble(snap, "petrol_price", 0) > 0
+                    && optDouble(snap, "diesel_price", 0) > 0) {
+                return snap;
+            }
+            JSONObject first = firstFuelCityRow(snap.optJSONArray("cities"));
+            if (first != null) return first;
+        }
+
+        JSONObject inRootCities = findDistrictRowInCityList(app, f.optJSONArray("cities"));
+        if (inRootCities != null) return inRootCities;
+        return null;
+    }
+
+    @Nullable
+    private static JSONObject byStateSnapshot(@NonNull JSONObject f, @NonNull String stateKey) {
+        JSONObject byState = f.optJSONObject("by_state");
+        if (byState == null) return null;
+        String canon = canonicalFuelStateKey(stateKey);
+        JSONObject snap = byState.optJSONObject(canon);
+        if (snap != null) return snap;
+        if ("tg".equals(canon)) {
+            snap = byState.optJSONObject("ts");
+            if (snap != null) return snap;
+        }
+        return null;
+    }
+
+    @Nullable
+    private static JSONObject findDistrictRowInCityList(
+            @NonNull Context app, @Nullable JSONArray cities) {
+        if (cities == null || cities.length() == 0) return null;
+        int distId = SharedPrefsData.getInt(app, Constants.Selected_Distric_Id, Constants.PREF_NAME);
+        String nameA = SharedPrefsData.getString(
+                app, Constants.Selected_Distric_Name1, Constants.PREF_NAME);
+        String nameB = SharedPrefsData.getString(
+                app, Constants.Selected_Distric_Name, Constants.PREF_NAME);
+        JSONObject byName = null;
+        for (int i = 0; i < cities.length(); i++) {
+            JSONObject row = cities.optJSONObject(i);
+            if (row == null) continue;
+            if (!(optDouble(row, "petrol", 0) > 0) || !(optDouble(row, "diesel", 0) > 0)) continue;
+            int rowDist = row.optInt("district_id", 0);
+            if (distId > 0 && rowDist == distId) return row;
+            if (byName == null && (fuelNamesMatch(nameA, row) || fuelNamesMatch(nameB, row))) {
+                byName = row;
             }
         }
-        return resolveFuelChange(f, petrol);
+        return byName;
+    }
+
+    @Nullable
+    private static JSONObject cityRowByEnglish(@Nullable JSONArray cities, @NonNull String cityEn) {
+        if (cities == null) return null;
+        for (int i = 0; i < cities.length(); i++) {
+            JSONObject row = cities.optJSONObject(i);
+            if (row == null) continue;
+            if (cityEn.equalsIgnoreCase(optStr(row, "city_en", ""))) return row;
+        }
+        return null;
+    }
+
+    @Nullable
+    private static JSONObject firstFuelCityRow(@Nullable JSONArray cities) {
+        if (cities == null) return null;
+        for (int i = 0; i < cities.length(); i++) {
+            JSONObject row = cities.optJSONObject(i);
+            if (row == null) continue;
+            if (optDouble(row, "petrol", 0) > 0 && optDouble(row, "diesel", 0) > 0) {
+                return row;
+            }
+        }
+        return null;
+    }
+
+    @NonNull
+    private static String canonicalFuelStateKey(@NonNull String raw) {
+        String key = raw.trim().toLowerCase(java.util.Locale.US);
+        if (key.isEmpty()) return "ap";
+        if ("tg".equals(key) || "ts".equals(key) || "telangana".equals(key)) return "tg";
+        if ("ap".equals(key) || "andhra".equals(key) || "andhra_pradesh".equals(key)) {
+            return "ap";
+        }
+        return key;
+    }
+
+    private static boolean fuelStateKeysMatch(@Nullable String a, @Nullable String b) {
+        if (TextUtils.isEmpty(a) || TextUtils.isEmpty(b)) return false;
+        return canonicalFuelStateKey(a).equals(canonicalFuelStateKey(b));
     }
 
     /**
@@ -315,6 +605,7 @@ public final class LocalUpdatesConfigHelper {
         JSONArray places = f.optJSONArray("places");
         if (places == null || places.length() == 0) return null;
         Context app = context.getApplicationContext();
+        String userState = resolveUserFuelStateKey(app, f, places);
         int distId = SharedPrefsData.getInt(app, Constants.Selected_Distric_Id, Constants.PREF_NAME);
         String nameA = SharedPrefsData.getString(
                 app, Constants.Selected_Distric_Name1, Constants.PREF_NAME);
@@ -324,6 +615,7 @@ public final class LocalUpdatesConfigHelper {
         for (int i = 0; i < places.length(); i++) {
             JSONObject row = places.optJSONObject(i);
             if (row == null) continue;
+            if (!fuelStateKeysMatch(userState, row.optString("state_key", ""))) continue;
             double petrol = optDouble(row, "petrol", 0);
             double diesel = optDouble(row, "diesel", 0);
             if (!(petrol > 0) || !(diesel > 0)) continue;
@@ -354,7 +646,7 @@ public final class LocalUpdatesConfigHelper {
         for (int i = 0; i < places.length(); i++) {
             JSONObject row = places.optJSONObject(i);
             if (row == null) continue;
-            if (!stateKey.equalsIgnoreCase(row.optString("state_key", ""))) continue;
+            if (!fuelStateKeysMatch(stateKey, row.optString("state_key", ""))) continue;
             double petrol = optDouble(row, "petrol", 0);
             double diesel = optDouble(row, "diesel", 0);
             if (!(petrol > 0) || !(diesel > 0)) continue;
@@ -373,11 +665,18 @@ public final class LocalUpdatesConfigHelper {
     private static String resolveUserFuelStateKey(
             @NonNull Context app, @NonNull JSONObject f, @NonNull JSONArray places) {
         int stateId = SharedPrefsData.getInt(app, Constants.StateID, Constants.PREF_NAME);
-        if (stateId <= 0) {
-            int lang = SharedPrefsData.getInt(app, Constants.LanguageID, Constants.PREF_NAME);
-            if (lang > 0) {
-                stateId = SharedPrefsData.getInt(
-                        app, Constants.StateID + "_lang_" + lang, Constants.PREF_NAME);
+        int lang = SharedPrefsData.getInt(app, Constants.LanguageID, Constants.PREF_NAME);
+        if (stateId <= 0 && lang > 0) {
+            stateId = SharedPrefsData.getInt(app, Constants.StateID + "_lang_" + lang, Constants.PREF_NAME);
+        }
+        if (stateId <= 0 && lang > 0) {
+            int distId = SharedPrefsData.getInt(app, Constants.Selected_Distric_Id, Constants.PREF_NAME);
+            if (distId > 0) {
+                try {
+                    int inferred = SelectionListCache.findStateIdForDistrict(app, lang, distId);
+                    if (inferred > 0) stateId = inferred;
+                } catch (Exception ignored) {
+                }
             }
         }
         if (stateId > 0) {
@@ -385,13 +684,52 @@ public final class LocalUpdatesConfigHelper {
                 JSONObject row = places.optJSONObject(i);
                 if (row == null || row.optInt("state_id", 0) != stateId) continue;
                 String key = row.optString("state_key", "").trim();
-                if (!TextUtils.isEmpty(key)) return key;
+                if (!TextUtils.isEmpty(key)) return canonicalFuelStateKey(key);
+            }
+            String matched = stateKeyFromCityLists(stateId, f.optJSONObject("by_state"));
+            if (!TextUtils.isEmpty(matched)) return matched;
+        }
+        return inferFuelStateKeyFromBlob(f);
+    }
+
+    @NonNull
+    private static String inferFuelStateKeyFromBlob(@NonNull JSONObject f) {
+        String raw = optStr(f, "state_key", "").trim();
+        if (!TextUtils.isEmpty(raw)) return canonicalFuelStateKey(raw);
+        String hay = (optStr(f, "state_filter", "") + " " + optStr(f, "location_region", ""))
+                .toLowerCase(java.util.Locale.US);
+        if (hay.contains("telangana") || hay.contains("తెలంగాణ") || hay.contains("tg")) {
+            return "tg";
+        }
+        if (hay.contains("andhra") || hay.contains("ఆంధ్ర")) return "ap";
+        JSONObject byState = f.optJSONObject("by_state");
+        if (byState != null && byState.optJSONObject("tg") != null && byState.optJSONObject("ap") == null) {
+            return "tg";
+        }
+        return "ap";
+    }
+
+    /** When {@code places[]} is empty, map prefs {@code state_id} via {@code by_state} cities. */
+    @NonNull
+    private static String stateKeyFromCityLists(int stateId, @Nullable JSONObject byState) {
+        if (stateId <= 0 || byState == null) return "";
+        java.util.Iterator<String> keys = byState.keys();
+        while (keys.hasNext()) {
+            String rawKey = keys.next();
+            JSONObject snap = byState.optJSONObject(rawKey);
+            if (snap == null) continue;
+            JSONArray cities = snap.optJSONArray("cities");
+            if (cities == null) continue;
+            for (int i = 0; i < cities.length(); i++) {
+                JSONObject row = cities.optJSONObject(i);
+                if (row != null && row.optInt("state_id", 0) == stateId) {
+                    String fromRow = row.optString("state_key", "").trim();
+                    if (!fromRow.isEmpty()) return canonicalFuelStateKey(fromRow);
+                    return canonicalFuelStateKey(rawKey);
+                }
             }
         }
-        String key = optStr(f, "state_key", "").trim();
-        if ("ts".equalsIgnoreCase(key)) return "tg";
-        if (!TextUtils.isEmpty(key)) return key;
-        return "ap";
+        return "";
     }
 
     private static boolean fuelNamesMatch(@Nullable String districtName, @NonNull JSONObject row) {

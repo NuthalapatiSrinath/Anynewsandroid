@@ -53,12 +53,17 @@ import retrofit2.converter.gson.GsonConverterFactory;
  *
  * Time counts only while foreground AND screen on (interactive).
  * Close prefs + server stale auto-close cover kill loss without sticky 45-min “live”.
+ *
+ * {@link BuildConfig#SESSION_NETWORK_DISABLED}: when true (dev debug/release on dev API),
+ * no POST /app/v3/session — local open/close state and sessionId for views batch only.
  */
 public final class SessionAnalyticsTracker {
 
     private static final String PREF_APP_SESSION_ID = "app_session_analytics_id";
     private static final String PREF_PENDING_CLOSE = "app_session_pending_close_json";
     private static final long ACTIVITY_CLOSE_DELAY_MS = 300L;
+    /** Hard fallback if Home never paints page-0 (crash / offline-only path). */
+    private static final long OPEN_POST_FALLBACK_MS = 12_000L;
     /** Used only when admin opts into mid-session heartbeat (interval &gt; 0). */
     private static long HEARTBEAT_INTERVAL_MS = 0L;
     private static final long CLOSE_FLUSH_WAIT_MS = 2_500L;
@@ -85,6 +90,12 @@ public final class SessionAnalyticsTracker {
     @Nullable private String sessionId;
     private boolean sessionOpen = false;
     @Nullable private Runnable pendingActivityClose;
+    @Nullable private Runnable deferredOpenPost;
+    /** Until first page-0 feed paint this process — keep session off the cold-open critical path. */
+    private boolean coldStartFeedGateSatisfied = false;
+    private boolean pendingCloseFlushQueued = false;
+    @Nullable private String deferredOpenSid;
+    private long deferredOpenAtMs;
     @Nullable private Runnable heartbeatRunnable;
     @Nullable private BroadcastReceiver screenReceiver;
     @Nullable private Context appContext;
@@ -141,8 +152,56 @@ public final class SessionAnalyticsTracker {
             application.registerReceiver(screenReceiver, filter);
         }
 
-        // Flush any close that never reached the server on a prior kill.
-        NET_EXEC.execute(() -> flushPendingCloseBlocking(appContext));
+        if (!isSessionNetworkDisabled()) {
+            if (hasPendingCloseInPrefs(appContext)) {
+                pendingCloseFlushQueued = true;
+            }
+        } else {
+            clearPendingClose(appContext);
+        }
+    }
+
+    private static boolean isSessionNetworkDisabled() {
+        return BuildConfig.SESSION_NETWORK_DISABLED;
+    }
+
+    /** True while cold-open session POST/close flush is waiting on Home feed paint (HUD may hide). */
+    public boolean isSessionNetworkDeferredForFeed() {
+        if (isSessionNetworkDisabled()) {
+            return false;
+        }
+        synchronized (this) {
+            return !coldStartFeedGateSatisfied
+                    && (pendingCloseFlushQueued
+                            || deferredOpenSid != null
+                            || deferredOpenPost != null);
+        }
+    }
+
+    /**
+     * Home painted page-0 from network or cache — release deferred session traffic after feed.
+     */
+    public void onHomeFeedPage0Painted(@Nullable Context context) {
+        if (context == null || isSessionNetworkDisabled()) {
+            return;
+        }
+        final Context appCtx = context.getApplicationContext();
+        synchronized (this) {
+            coldStartFeedGateSatisfied = true;
+        }
+        cancelDeferredOpenPost();
+        flushDeferredSessionNetwork(appCtx);
+    }
+
+    private static boolean hasPendingCloseInPrefs(Context context) {
+        try {
+            String raw =
+                    SharedPrefsData.getString(
+                            context, PREF_PENDING_CLOSE, Constants.PREF_NAME);
+            return raw != null && !raw.trim().isEmpty();
+        } catch (Exception ignored) {
+            return false;
+        }
     }
 
     @Nullable
@@ -252,7 +311,9 @@ public final class SessionAnalyticsTracker {
         long closeAt = System.currentTimeMillis();
         long duration = Math.max(0L, closeAt - openAtMs);
         JSONObject activity = peekActivitySummary(context);
-        persistPendingClose(context.getApplicationContext(), sessionId, openAtMs, closeAt, duration, activity);
+        if (!isSessionNetworkDisabled()) {
+            persistPendingClose(context.getApplicationContext(), sessionId, openAtMs, closeAt, duration, activity);
+        }
     }
 
     /** Recents swipe — Service.onTaskRemoved. Close + blocking flush on worker. */
@@ -274,20 +335,6 @@ public final class SessionAnalyticsTracker {
                 }
                 closeSession(appCtx, false, activity);
             }
-        }
-        // Block briefly on a non-main thread so the POST can land before kill.
-        CountDownLatch done = new CountDownLatch(1);
-        NET_EXEC.execute(() -> {
-            try {
-                flushPendingCloseBlocking(appCtx);
-            } finally {
-                done.countDown();
-            }
-        });
-        try {
-            done.await(CLOSE_FLUSH_WAIT_MS, TimeUnit.MILLISECONDS);
-        } catch (InterruptedException ignored) {
-            Thread.currentThread().interrupt();
         }
         stopWatchService(appCtx);
     }
@@ -474,19 +521,28 @@ public final class SessionAnalyticsTracker {
         SharedPrefsData.putString(context, PREF_APP_SESSION_ID, sessionId, Constants.PREF_NAME);
         startWatchService(context);
 
+        final Context appCtx = context.getApplicationContext();
+        if (isSessionNetworkDisabled()) {
+            return;
+        }
         final String sid = sessionId;
         final long opened = openAtMs;
-        NET_EXEC.execute(() -> {
-            flushPendingCloseBlocking(context);
-            JSONObject body = buildSessionBody(context, "open", sid, opened, 0L, 0L, null);
-            if (body != null) {
-                executeSessionCall(context, body, false, false);
+        synchronized (this) {
+            if (!coldStartFeedGateSatisfied) {
+                pendingCloseFlushQueued = true;
+                deferredOpenSid = sid;
+                deferredOpenAtMs = opened;
+                scheduleDeferredOpenPost(appCtx, sid, opened);
+                return;
             }
-        });
+        }
+        NET_EXEC.execute(() -> flushPendingCloseBlocking(appCtx));
+        postSessionOpenNow(appCtx, sid, opened);
     }
 
     private void closeSession(Context context, boolean awaitFlush, @Nullable JSONObject activitySummary) {
         if (!sessionOpen || sessionId == null) return;
+        cancelDeferredOpenPost();
         long closeAt = System.currentTimeMillis();
         long duration = Math.max(0L, closeAt - openAtMs);
         String sid = sessionId;
@@ -495,18 +551,20 @@ public final class SessionAnalyticsTracker {
         sessionId = null;
         openAtMs = 0L;
         SharedPrefsData.putString(context, PREF_APP_SESSION_ID, "", Constants.PREF_NAME);
+        stopWatchService(context);
+        if (isSessionNetworkDisabled()) {
+            return;
+        }
         persistPendingClose(context, sid, opened, closeAt, duration, activitySummary);
         final JSONObject body = buildSessionBody(
                 context, "close", sid, opened, closeAt, duration, activitySummary);
-        stopWatchService(context);
         if (body == null) {
             SessionFlushService.enqueueFlush(context);
             return;
         }
 
-        Future<?> future = NET_EXEC.submit(() -> executeSessionCall(context, body, true, true));
-        // Also kick the service flush path — survives a bit longer after Recents swipe.
-        SessionFlushService.enqueueFlush(context);
+        Future<?> future =
+                NET_EXEC.submit(() -> executeSessionCall(context, body, true, true));
         if (awaitFlush) {
             // Never block the main thread: ProcessLifecycle / SCREEN_OFF / onTerminate
             // all run there; future.get(2.5s) is an ANR risk. Pending prefs + next
@@ -525,8 +583,83 @@ public final class SessionAnalyticsTracker {
     private void startWatchService(Context context) {
         if (watchServiceStarted.compareAndSet(false, true)) {
             SessionFlushService.startWatch(context);
-        } else {
-            SessionFlushService.startWatch(context);
+        }
+    }
+
+    private void scheduleDeferredOpenPost(Context context, String sid, long opened) {
+        cancelDeferredOpenPost();
+        final Context appCtx = context.getApplicationContext();
+        deferredOpenPost =
+                () -> {
+                    deferredOpenPost = null;
+                    synchronized (SessionAnalyticsTracker.this) {
+                        if (coldStartFeedGateSatisfied) {
+                            return;
+                        }
+                        coldStartFeedGateSatisfied = true;
+                    }
+                    flushDeferredSessionNetwork(appCtx);
+                };
+        mainHandler.postDelayed(deferredOpenPost, OPEN_POST_FALLBACK_MS);
+    }
+
+    private void postSessionOpenNow(Context context, String sid, long openedAt) {
+        final Context appCtx = context.getApplicationContext();
+        NET_EXEC.execute(
+                () -> {
+                    JSONObject body =
+                            buildSessionBody(appCtx, "open", sid, openedAt, 0L, 0L, null);
+                    if (body != null) {
+                        executeSessionCall(appCtx, body, false, false);
+                    }
+                });
+    }
+
+  /** Worker: prior-kill close flush (if any) then deferred session open. */
+    private void flushDeferredSessionNetwork(Context context) {
+        if (isSessionNetworkDisabled()) {
+            return;
+        }
+        final Context appCtx = context.getApplicationContext();
+        final String openSid;
+        final long openAt;
+        final boolean flushClose;
+        synchronized (this) {
+            flushClose = pendingCloseFlushQueued;
+            pendingCloseFlushQueued = false;
+            openSid = deferredOpenSid;
+            openAt = deferredOpenAtMs;
+            deferredOpenSid = null;
+            deferredOpenAtMs = 0L;
+        }
+        NET_EXEC.execute(
+                () -> {
+                    if (flushClose) {
+                        flushPendingCloseBlocking(appCtx);
+                    }
+                    if (openSid == null || openSid.isEmpty()) {
+                        return;
+                    }
+                    boolean stillOpen;
+                    synchronized (SessionAnalyticsTracker.this) {
+                        stillOpen = sessionOpen && openSid.equals(sessionId);
+                    }
+                    if (!stillOpen) {
+                        return;
+                    }
+                    final long opened = openAt > 0L ? openAt : openAtMs;
+                    JSONObject body =
+                            buildSessionBody(appCtx, "open", openSid, opened, 0L, 0L, null);
+                    if (body != null) {
+                        executeSessionCall(appCtx, body, false, false);
+                    }
+                });
+    }
+
+    private void cancelDeferredOpenPost() {
+        if (deferredOpenPost != null) {
+            mainHandler.removeCallbacks(deferredOpenPost);
+            deferredOpenPost = null;
         }
     }
 
@@ -758,6 +891,9 @@ public final class SessionAnalyticsTracker {
     /** Must run on NET_EXEC for critical paths. */
     private void executeSessionCall(
             Context context, JSONObject body, boolean clearPendingOnSuccess, boolean fastClose) {
+        if (isSessionNetworkDisabled()) {
+            return;
+        }
         try {
             String encrypted = MyUtils.encrypt(body.toString());
             EncritonRequestData enc = new EncritonRequestData();
@@ -885,6 +1021,28 @@ public final class SessionAnalyticsTracker {
                                 && !resBody.get("feed_video_player").isJsonNull()) {
                             FeedVideoPlayerConfig.saveFromServer(
                                     context, resBody.get("feed_video_player").getAsString());
+                        }
+                    } catch (Exception ignored) {
+                    }
+                    try {
+                        Boolean legacyAutoplay = null;
+                        Boolean fullAutoplay = null;
+                        Boolean halfAutoplay = null;
+                        if (resBody.has("video_autoplay_enabled")
+                                && !resBody.get("video_autoplay_enabled").isJsonNull()) {
+                            legacyAutoplay = resBody.get("video_autoplay_enabled").getAsBoolean();
+                        }
+                        if (resBody.has("video_autoplay_full_enabled")
+                                && !resBody.get("video_autoplay_full_enabled").isJsonNull()) {
+                            fullAutoplay = resBody.get("video_autoplay_full_enabled").getAsBoolean();
+                        }
+                        if (resBody.has("video_autoplay_half_enabled")
+                                && !resBody.get("video_autoplay_half_enabled").isJsonNull()) {
+                            halfAutoplay = resBody.get("video_autoplay_half_enabled").getAsBoolean();
+                        }
+                        if (legacyAutoplay != null || fullAutoplay != null || halfAutoplay != null) {
+                            VideoAutoplayConfig.saveFromServer(
+                                    context, legacyAutoplay, fullAutoplay, halfAutoplay);
                         }
                     } catch (Exception ignored) {
                     }

@@ -15,6 +15,8 @@ import android.text.TextUtils;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
+import com.anyNews.anynews.R;
+
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -320,6 +322,46 @@ public final class ShareOutboundHelper {
     /** Title + https share link (no body, no custom-scheme line). */
     public static String formatCaption(String title, String httpsShareLink, Long postId) {
         return formatCaption(title, null, httpsShareLink, postId);
+    }
+
+    /** Outbound share text with {@link R.string#share_via_anynews} footer (WhatsApp / chooser). */
+    @NonNull
+    public static String formatOutboundCaption(
+            @Nullable Context context,
+            @Nullable String title,
+            @Nullable String description,
+            @Nullable String httpsShareLink,
+            @Nullable Long postId) {
+        return appendShareFooter(context,
+                formatCaption(title, description, httpsShareLink, postId));
+    }
+
+    @NonNull
+    public static String formatOutboundCaption(
+            @Nullable Context context, @Nullable String title,
+            @Nullable String httpsShareLink, @Nullable Long postId) {
+        return formatOutboundCaption(context, title, null, httpsShareLink, postId);
+    }
+
+    /**
+     * Appends the standard AnyNews attribution line after title/link caption text.
+     */
+    @NonNull
+    public static String appendShareFooter(@Nullable Context context, @Nullable String body) {
+        String footer = shareFooterText(context);
+        if (TextUtils.isEmpty(body)) {
+            return footer;
+        }
+        if (body.endsWith(footer)) {
+            return body;
+        }
+        return body + "\n\n" + footer;
+    }
+
+    @NonNull
+    private static String shareFooterText(@Nullable Context context) {
+        return context != null
+                ? context.getString(R.string.share_via_anynews) : "Shared via AnyNews";
     }
 
     /**

@@ -19,7 +19,7 @@
 
         <item name="android:forceDarkAllowed">false</item>
 
-        <!-- Customize your theme here. -->v
+        <!-- Customize your theme here. -->
         <item name="colorPrimary">@color/brand_orange</item>
         <item name="colorPrimaryDark">@color/brand_orange</item>
         <item name="colorAccent">@color/brand_orange</item>

@@ -33,6 +33,11 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
+import okhttp3.MediaType;
+import okhttp3.OkHttpClient;
+import okhttp3.Request;
+import okhttp3.RequestBody;
+
 import retrofit2.Call;
 import retrofit2.Callback;
 import retrofit2.Response;
@@ -78,6 +83,22 @@ public final class ViewsBatchTracker {
         t.setPriority(Thread.NORM_PRIORITY);
         return t;
     });
+    private static final MediaType JSON_UTF8 = MediaType.parse("application/json; charset=utf-8");
+    private static final OkHttpClient EDGE_HTTP = new OkHttpClient.Builder()
+            .connectTimeout(8, TimeUnit.SECONDS)
+            .readTimeout(15, TimeUnit.SECONDS)
+            .writeTimeout(15, TimeUnit.SECONDS)
+            .addNetworkInterceptor(
+                    chain -> {
+                        Request request = chain.request();
+                        okhttp3.Response response = chain.proceed(request);
+                        try {
+                            EdgeDebugHud.notifyHttp(request, response);
+                        } catch (Exception ignored) {
+                        }
+                        return response;
+                    })
+            .build();
 
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final AtomicBoolean initialized = new AtomicBoolean(false);
@@ -513,6 +534,17 @@ public final class ViewsBatchTracker {
 
     private void postBatchBlocking(Context appCtx, List<JSONObject> batch) {
         try {
+            if (useViewsBatchEdgeUrl()) {
+                JsonObject payload = buildEncryptedPayload(batch);
+                if (postBatchToEdge(payload)) {
+                    synchronized (lock) {
+                        persistBackupLocked(appCtx);
+                    }
+                } else {
+                    requeue(appCtx, batch);
+                }
+                return;
+            }
             Call<JsonObject> call = buildCall(appCtx, batch);
             if (call == null) {
                 requeue(appCtx, batch);
@@ -534,6 +566,19 @@ public final class ViewsBatchTracker {
 
     private void postBatchAsync(Context appCtx, List<JSONObject> batch) {
         try {
+            if (useViewsBatchEdgeUrl()) {
+                final JsonObject payload = buildEncryptedPayload(batch);
+                NET_EXEC.execute(() -> {
+                    if (postBatchToEdge(payload)) {
+                        synchronized (lock) {
+                            persistBackupLocked(appCtx);
+                        }
+                    } else {
+                        requeue(appCtx, batch);
+                    }
+                });
+                return;
+            }
             Call<JsonObject> call = buildCall(appCtx, batch);
             if (call == null) {
                 requeue(appCtx, batch);
@@ -562,9 +607,34 @@ public final class ViewsBatchTracker {
         }
     }
 
+    static boolean useViewsBatchEdgeUrl() {
+        String url = BuildConfig.VIEWS_BATCH_BASE_URL;
+        return url != null && !url.trim().isEmpty();
+    }
+
+    @Nullable
+    private static String viewsBatchEndpointUrl() {
+        String base = BuildConfig.VIEWS_BATCH_BASE_URL;
+        if (base == null || base.trim().isEmpty()) return null;
+        String trimmed = base.trim();
+        if (!trimmed.endsWith("/")) {
+            trimmed = trimmed + "/";
+        }
+        return trimmed + "app/v3/views/batch";
+    }
+
     @Nullable
     private Call<JsonObject> buildCall(Context appCtx, List<JSONObject> batch) throws Exception {
         if (batch == null || batch.isEmpty()) return null;
+        if (useViewsBatchEdgeUrl()) {
+            return null;
+        }
+        JsonObject payload = buildEncryptedPayload(batch);
+        APIService api = RestApiClient.getClient().create(APIService.class);
+        return api.post_views_batch("v3", payload);
+    }
+
+    private JsonObject buildEncryptedPayload(List<JSONObject> batch) throws Exception {
         JSONArray events = new JSONArray();
         for (JSONObject o : batch) {
             events.put(o);
@@ -574,8 +644,23 @@ public final class ViewsBatchTracker {
         String encrypted = MyUtils.encrypt(body.toString());
         EncritonRequestData enc = new EncritonRequestData();
         enc.setData(encrypted);
-        JsonObject payload = new Gson().toJsonTree(enc).getAsJsonObject();
-        APIService api = RestApiClient.getClient().create(APIService.class);
-        return api.post_views_batch("v3", payload);
+        return new Gson().toJsonTree(enc).getAsJsonObject();
+    }
+
+    private boolean postBatchToEdge(JsonObject payload) {
+        String endpoint = viewsBatchEndpointUrl();
+        if (endpoint == null || payload == null) return false;
+        try {
+            Request request = new Request.Builder()
+                    .url(endpoint)
+                    .post(RequestBody.create(payload.toString(), JSON_UTF8))
+                    .build();
+            try (okhttp3.Response response = EDGE_HTTP.newCall(request).execute()) {
+                return response.isSuccessful();
+            }
+        } catch (Exception e) {
+            e.printStackTrace();
+            return false;
+        }
     }
 }
