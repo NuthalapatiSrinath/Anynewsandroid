@@ -16,6 +16,7 @@ import android.widget.ImageView;
 import android.widget.TextView;
 
 import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 
 import com.anyNews.anynews.Activities.MatchCenterActivity;
 import com.anyNews.anynews.Pojo.ActiveMatch;
@@ -766,7 +767,7 @@ public class CricketMiniPlayerManager {
     }
 
     /**
-     * Only Home path that hits {@code cricket_active_match}.
+     * Home mini-player score refresh. Uses feed R2 when enabled; else origin poll.
      * Hard-gated by mini master ON (not footer). Live vs idle cadence elsewhere.
      */
     private void refreshFromServer() {
@@ -775,6 +776,17 @@ public class CricketMiniPlayerManager {
         if (activity == null || activity.isFinishing()) return;
         if (pollInFlight) return;
         pollInFlight = true;
+        if (R2CricketHelper.isEnabled()) {
+            R2CricketHelper.fetchActiveMatchAsync((json, failure) -> handler.post(() -> {
+                pollInFlight = false;
+                if (json == null) return;
+                Activity host = activityRef.get();
+                if (host == null || host.isFinishing()) return;
+                R2CricketHelper.saveCricketMatchOnFromEdge(host, json);
+                applyActiveMatchPollResult(R2CricketHelper.parseActiveMatch(json));
+            }));
+            return;
+        }
         try {
             APIService api = RestApiClient.getClient().create(APIService.class);
             NetworkCallDeduper.enqueueUnique("cricket_active_match_v3", api.cricketActiveMatch("v3"),
@@ -816,31 +828,7 @@ public class CricketMiniPlayerManager {
                             CricketSurfaceConfigHelper.saveIdlePollIntervalSeconds(
                                     host, body.getCricket_mini_player_idle_poll_interval_seconds());
                         }
-                        ActiveMatch am = body.getActive_match();
-                        boolean hadMatch = am != null && !TextUtils.isEmpty(am.getMatch_id());
-                        if (!miniPlayerEnabled) {
-                            lastPollHadActiveMatch = false;
-                            stopPollingCompletely();
-                            update(am);
-                            return;
-                        }
-                        boolean wasActive = lastPollHadActiveMatch;
-                        lastPollHadActiveMatch = hadMatch;
-                        if (!hadMatch) {
-                            update(null);
-                            if (wasActive) {
-                                handler.removeCallbacks(pollRunnable);
-                                pollLoopArmed = true;
-                                scheduleNextPoll();
-                            }
-                            return;
-                        }
-                        update(am);
-                        if (!wasActive && pollingEnabled && shouldPollCricket()) {
-                            handler.removeCallbacks(pollRunnable);
-                            pollLoopArmed = true;
-                            scheduleNextPoll();
-                        }
+                        applyActiveMatchPollResult(body.getActive_match());
                     }
                 }
 
@@ -851,6 +839,33 @@ public class CricketMiniPlayerManager {
             });
         } catch (Exception ignored) {
             pollInFlight = false;
+        }
+    }
+
+    private void applyActiveMatchPollResult(@Nullable ActiveMatch am) {
+        boolean hadMatch = am != null && !TextUtils.isEmpty(am.getMatch_id());
+        if (!miniPlayerEnabled) {
+            lastPollHadActiveMatch = false;
+            stopPollingCompletely();
+            update(am);
+            return;
+        }
+        boolean wasActive = lastPollHadActiveMatch;
+        lastPollHadActiveMatch = hadMatch;
+        if (!hadMatch) {
+            update(null);
+            if (wasActive) {
+                handler.removeCallbacks(pollRunnable);
+                pollLoopArmed = true;
+                scheduleNextPoll();
+            }
+            return;
+        }
+        update(am);
+        if (!wasActive && pollingEnabled && shouldPollCricket()) {
+            handler.removeCallbacks(pollRunnable);
+            pollLoopArmed = true;
+            scheduleNextPoll();
         }
     }
 

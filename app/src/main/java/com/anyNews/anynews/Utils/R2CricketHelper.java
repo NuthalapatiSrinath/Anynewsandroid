@@ -1,9 +1,14 @@
 package com.anyNews.anynews.Utils;
 
+import android.content.Context;
+
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
 import com.anyNews.anynews.BuildConfig;
+import com.anyNews.anynews.Pojo.ActiveMatch;
+import com.anyNews.anynews.Pojo.CricketActiveMatchResponse;
+import com.anyNews.anynews.Pojo.CricketMatchDetailResponse;
 import com.google.gson.Gson;
 import com.google.gson.JsonObject;
 
@@ -71,6 +76,43 @@ public final class R2CricketHelper {
             return;
         }
         fetchJsonAsync(matchDetailUrl(crexKey), callback);
+    }
+
+    /** Edge {@code cricket/active_match.json} — same {@code active_match} field as origin poll. */
+    @Nullable
+    public static ActiveMatch parseActiveMatch(@Nullable JsonObject body) {
+        if (body == null) return null;
+        try {
+            CricketActiveMatchResponse envelope =
+                    GSON.fromJson(body, CricketActiveMatchResponse.class);
+            return envelope != null ? envelope.getActive_match() : null;
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
+    @Nullable
+    public static CricketMatchDetailResponse.Detail parseMatchDetail(@Nullable JsonObject body) {
+        if (body == null) return null;
+        try {
+            CricketMatchDetailResponse envelope =
+                    GSON.fromJson(body, CricketMatchDetailResponse.class);
+            return envelope != null ? envelope.getData() : null;
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
+    public static void saveCricketMatchOnFromEdge(
+            @Nullable Context context, @Nullable JsonObject body) {
+        if (context == null || body == null) return;
+        try {
+            if (body.has("cricket_match_on") && !body.get("cricket_match_on").isJsonNull()) {
+                DailyUpdatesConfigHelper.saveCricketMatchOn(
+                        context, body.get("cricket_match_on").getAsBoolean());
+            }
+        } catch (Exception ignored) {
+        }
     }
 
     private static void fetchJsonAsync(@NonNull String url, @NonNull FetchCallback callback) {

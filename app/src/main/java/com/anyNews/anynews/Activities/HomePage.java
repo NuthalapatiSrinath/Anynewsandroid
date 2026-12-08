@@ -1325,6 +1325,10 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
                 TYPOGRAPHY_APPLIED_RECEIVER,
                 new IntentFilter(TypographyFeedSyncHelper.ACTION_TYPOGRAPHY_APPLIED));
 
+        lbm.registerReceiver(
+                CRICKET_SURFACE_RECEIVER,
+                new IntentFilter(SessionAnalyticsTracker.ACTION_CRICKET_STATE_CHANGED));
+
         IntentFilter filter = new IntentFilter(ConnectivityManager.CONNECTIVITY_ACTION);
         receiver = new NetworkChangeReceiver();
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -5877,6 +5881,19 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
                 }
             };
 
+    private final BroadcastReceiver CRICKET_SURFACE_RECEIVER =
+            new BroadcastReceiver() {
+                @Override
+                public void onReceive(Context context, Intent intent) {
+                    if (isDailyUpdatesMode() && dailyUpdatesController != null) {
+                        try {
+                            dailyUpdatesController.onHostResume();
+                        } catch (Exception ignored) {
+                        }
+                    }
+                }
+            };
+
     public BroadcastReceiver COMMENT_PAGE_ACTIVE = new BroadcastReceiver() {
         @Override
         public void onReceive(Context context, Intent intent) {
@@ -10316,6 +10333,7 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
             lbm.unregisterReceiver(SURVEY_POLL);
             lbm.unregisterReceiver(CURRENT_LOCATION);
             lbm.unregisterReceiver(TYPOGRAPHY_APPLIED_RECEIVER);
+            lbm.unregisterReceiver(CRICKET_SURFACE_RECEIVER);
             if (receiver != null) {
                 unregisterReceiver(receiver);
                 receiver = null;

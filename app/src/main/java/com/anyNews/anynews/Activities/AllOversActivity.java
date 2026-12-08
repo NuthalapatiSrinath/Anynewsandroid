@@ -21,6 +21,7 @@ import com.anyNews.anynews.Pojo.CricketMatchDetailResponse;
 import com.anyNews.anynews.R;
 import com.anyNews.anynews.Services.APIService;
 import com.anyNews.anynews.Services.RestApiClient;
+import com.anyNews.anynews.Utils.R2CricketHelper;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -95,6 +96,18 @@ public class AllOversActivity extends AppCompatActivity {
     private void fetchDetail() {
         if (TextUtils.isEmpty(crexKey)) {
             showMessage("Over-by-over data is not available for this match.");
+            return;
+        }
+        if (R2CricketHelper.isEnabled()) {
+            R2CricketHelper.fetchMatchDetailAsync(crexKey, (json, failure) -> runOnUiThread(() -> {
+                if (isFinishing()) return;
+                CricketMatchDetailResponse.Detail data = R2CricketHelper.parseMatchDetail(json);
+                if (data != null) {
+                    render(data);
+                } else {
+                    showMessage("Over-by-over data is not available for this match.");
+                }
+            }));
             return;
         }
         try {

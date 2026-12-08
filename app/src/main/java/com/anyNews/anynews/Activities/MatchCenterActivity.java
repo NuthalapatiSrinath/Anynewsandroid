@@ -2347,6 +2347,18 @@ public class MatchCenterActivity extends AppCompatActivity {
 
     private void refresh() {
         if (!scorePageVisible || isFinishing()) return;
+        if (R2CricketHelper.isEnabled()) {
+            R2CricketHelper.fetchActiveMatchAsync((json, failure) -> runOnUiThread(() -> {
+                if (!scorePageVisible || isFinishing() || json == null) return;
+                R2CricketHelper.saveCricketMatchOnFromEdge(MatchCenterActivity.this, json);
+                ActiveMatch fresh = R2CricketHelper.parseActiveMatch(json);
+                if (fresh == null || TextUtils.isEmpty(fresh.getMatch_id())) return;
+                match = fresh;
+                bind();
+                fetchDetail();
+            }));
+            return;
+        }
         try {
             APIService api = RestApiClient.getClient().create(APIService.class);
             api.cricketActiveMatch("v3").enqueue(new Callback<CricketActiveMatchResponse>() {
@@ -2380,6 +2392,19 @@ public class MatchCenterActivity extends AppCompatActivity {
         if (match == null) return;
         final String key = !TextUtils.isEmpty(match.getCrex_key()) ? match.getCrex_key() : match.getMatch_id();
         if (TextUtils.isEmpty(key)) return;
+        if (R2CricketHelper.isEnabled()) {
+            R2CricketHelper.fetchMatchDetailAsync(key, (json, failure) -> runOnUiThread(() -> {
+                if (isFinishing() || !scorePageVisible) return;
+                CricketMatchDetailResponse.Detail payload = R2CricketHelper.parseMatchDetail(json);
+                if (payload != null) {
+                    applyDetailPayload(payload);
+                } else if (detail == null) {
+                    detailNote = "Scorecard is not ready yet. It will refresh while this page is open.";
+                    renderCurrentTab();
+                }
+            }));
+            return;
+        }
         try {
             APIService api = RestApiClient.getClient().create(APIService.class);
             api.cricketMatchDetail("v3", key).enqueue(new Callback<CricketMatchDetailResponse>() {

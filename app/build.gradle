@@ -131,8 +131,8 @@ android {
         // 623: release — Way2 native ads UI, fuel tile sync, share fixes + working-tree dev changes
         // 624: gold Gemini — feed poll prefs refresh, history union, hub gold listener
         // 627: Play Store release — remove edge debug HUD overlay
-        versionCode 627
-        versionName "3.42.142"
+        versionCode 628
+        versionName "3.42.143"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         renderscriptTargetApi 33
         renderscriptSupportModeEnabled true

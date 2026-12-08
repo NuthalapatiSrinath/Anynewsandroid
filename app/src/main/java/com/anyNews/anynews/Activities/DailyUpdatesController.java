@@ -583,6 +583,13 @@ public final class DailyUpdatesController {
 
     private void applyPublicDailyUpdatesBody(@NonNull JsonObject body) {
         try {
+            if (body.has("daily_updates") && !body.get("daily_updates").isJsonNull()) {
+                DailyUpdatesConfigHelper.saveFromSplash(host, body.get("daily_updates"));
+            }
+            if (body.has("cricket_match_on") && !body.get("cricket_match_on").isJsonNull()) {
+                DailyUpdatesConfigHelper.saveCricketMatchOn(
+                        host, body.get("cricket_match_on").getAsBoolean());
+            }
             if (body.has("stock_market")) {
                 DailyUpdatesConfigHelper.saveStockSummaryFromSplash(
                         host, body.get("stock_market"));
@@ -614,6 +621,8 @@ public final class DailyUpdatesController {
             bindWeatherCard();
             bindGoldCard();
             bindFuelCard();
+            reflowGrid();
+            applyDynamicChrome();
             if (DailyUpdatesConfigHelper.isManaZillaEnabled(host)
                     && manaTitlesMissingForCurrentDistrict()) {
                 fetchManaHeadlines(true);

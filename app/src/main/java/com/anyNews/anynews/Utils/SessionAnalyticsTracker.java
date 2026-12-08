@@ -920,9 +920,15 @@ public final class SessionAnalyticsTracker {
                     if (resBody.has("cricket_match_on")
                             && !resBody.get("cricket_match_on").isJsonNull()) {
                         try {
+                            boolean newMatchOn =
+                                    resBody.get("cricket_match_on").getAsBoolean();
+                            boolean oldMatchOn = com.anyNews.anynews.Utils.DailyUpdatesConfigHelper
+                                    .isCricketMatchOn(context);
                             com.anyNews.anynews.Utils.DailyUpdatesConfigHelper.saveCricketMatchOn(
-                                    context,
-                                    resBody.get("cricket_match_on").getAsBoolean());
+                                    context, newMatchOn);
+                            if (oldMatchOn != newMatchOn) {
+                                cricketSurfaceFlipped = true;
+                            }
                         } catch (Exception ignored) {
                         }
                     }
