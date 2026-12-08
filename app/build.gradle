@@ -130,8 +130,9 @@ android {
         // 622: video share — link + poster with play overlay (not full MP4)
         // 623: release — Way2 native ads UI, fuel tile sync, share fixes + working-tree dev changes
         // 624: gold Gemini — feed poll prefs refresh, history union, hub gold listener
-        versionCode 626
-        versionName "3.42.141"
+        // 627: Play Store release — remove edge debug HUD overlay
+        versionCode 627
+        versionName "3.42.142"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         renderscriptTargetApi 33
         renderscriptSupportModeEnabled true
@@ -176,8 +177,6 @@ android {
             // Dev debug: Firebase post_view on flip (no /views/batch). release stays batch until prod promote.
             buildConfigField "boolean", "IMPRESSIONS_SERVER_BATCH_ENABLED", "false"
             buildConfigField "boolean", "PUBLIC_EDGE_TELEMETRY", "true"
-            buildConfigField "boolean", "EDGE_DEBUG_HUD", "false"
-            buildConfigField "boolean", "DEV_EDGE_HUD", "false"
             // Dev: skip all POST /app/v3/session (open/close/heartbeat); keep local sessionId for views batch.
             buildConfigField "boolean", "SESSION_NETWORK_DISABLED", "true"
             buildConfigField "boolean", "USE_R2_MAIN_FEED", "true"
@@ -200,8 +199,6 @@ android {
             buildConfigField "String", "API_BASE_URL", "\"https://api.anynews.co.in/\""
             buildConfigField "boolean", "IMPRESSIONS_SERVER_BATCH_ENABLED", "true"
             buildConfigField "boolean", "PUBLIC_EDGE_TELEMETRY", "true"
-            buildConfigField "boolean", "EDGE_DEBUG_HUD", "false"
-            buildConfigField "boolean", "DEV_EDGE_HUD", "false"
             buildConfigField "boolean", "SESSION_NETWORK_DISABLED", "true"
             buildConfigField "boolean", "USE_R2_MAIN_FEED", "true"
             buildConfigField "String", "MAIN_FEED_PUBLIC_BASE_URL", "\"https://feed.anynews.co.in\""

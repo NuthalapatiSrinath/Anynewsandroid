@@ -129,9 +129,6 @@ public final class PushOpenAckHelper {
         EncritonRequestData body = new EncritonRequestData();
         body.setData(encrptData);
         JsonObject payload = GSON.toJsonTree(body).getAsJsonObject();
-        if (EdgeDebugHud.isEnabled()) {
-            EdgeDebugHud.logAdEvent("Push open ack → API post_id=" + postId);
-        }
         APIService apiService = RestApiClient.getClient().create(APIService.class);
         apiService
                 .Push_Open_Ack("v3", payload)
@@ -177,10 +174,6 @@ public final class PushOpenAckHelper {
                                 RequestBody.create(GSON.toJson(body), JSON);
                         Request request =
                                 new Request.Builder().url(endpoint).post(reqBody).build();
-                        if (EdgeDebugHud.isEnabled()) {
-                            EdgeDebugHud.logAdEvent(
-                                    "Push open CDN → " + endpoint + " post_id=" + postId);
-                        }
                         try (okhttp3.Response ignored = HTTP.newCall(request).execute()) {
                             /* best-effort */
                         }

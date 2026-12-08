@@ -1,0 +1,72 @@
+    private String shareCountProperty(boolean whatsapp) {
+        return whatsapp ? "whatsapp_share" : "share";
+    }
+
+    private boolean tryAcquireShareLaunch() {
+        long now = SystemClock.elapsedRealtime();
+        if (shareLaunchInFlight || (now - lastShareLaunchAtMs) < SHARE_LAUNCH_GUARD_MS) {
+            showLog("share launch ignored (guard)");
+            return false;
+        }
+        shareLaunchInFlight = true;
+        lastShareLaunchAtMs = now;
+        return true;
+    }
+
+    private void releaseShareLaunch() {
+        shareLaunchInFlight = false;
+    }
+
+    public void shareVideoDirect(int position, VideoShareHelper.ShareMode mode) {
+        if (shareLaunchInFlight) {
+            Toast.makeText(context, R.string.video_status_sharing, Toast.LENGTH_SHORT).show();
+            return;
+        }
+        // Do not use the 900ms screenshot cooldown. That path returns with no
+        // toast after the sheet is already gone, so a real second tap does nothing.
+        shareLaunchInFlight = true;
+        lastShareLaunchAtMs = SystemClock.elapsedRealtime();
+        try {
+            ModelClass.Datum item = list.get(position);
+            String videoUrl = urls.primary;
+            if (videoUrl == null) {
+                releaseShareLaunch();
+                Toast.makeText(context, "Video is not available to share", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            final boolean waShare = mode == VideoShareHelper.ShareMode.WHATSAPP_CHAT
+                    || mode == VideoShareHelper.ShareMode.WHATSAPP_STATUS;
+            final boolean halfArticle = "normal_video".equalsIgnoreCase(item.getPostType());
+            VideoShareHelper.OnShareCompleteListener shareListener =
+                    new VideoShareHelper.OnShareCompleteListener() {
+                        @Override
+                        public void onShareStarted() {
+                            releaseShareLaunch();
+                        }
+
+                        @Override
+                        public void onShareConfirmed() {
+                            Share_Count_Value(shareCountProperty(waShare), item.getPostId());
+                        }
+                    };
+            if (halfArticle) {
+                VideoShareHelper.shareHalfArticleVideo(context, activity,
+                        urls.primary,
+                        item.getVideoUrl(),
+                        item.getTitle(),
+                        item.getDescription(), item.getShareLink(), mode,
+                        shareListener);
+            } else {
+                VideoShareHelper.shareVideo(context, activity,
+                        urls.primary,
+                        item.getVideoUrl(),
+                        item.getTitle(),
+                        item.getDescription(), item.getShareLink(), mode,
+                        shareListener);
+            }
+        } catch (Exception e) {
+            e.printStackTrace();
+            releaseShareLaunch();
+            Toast.makeText(context, "Unable to share video", Toast.LENGTH_SHORT).show();
+        }
+    }
