@@ -591,6 +591,9 @@ public class CricketMatchDetailResponse implements Serializable {
         @SerializedName("name")
         @Expose
         private String name;
+        @SerializedName("short_name")
+        @Expose
+        private String short_name;
         @SerializedName("figures")
         @Expose
         private String figures;
@@ -603,6 +606,10 @@ public class CricketMatchDetailResponse implements Serializable {
 
         public String getName() {
             return safe(name);
+        }
+
+        public String getShort_name() {
+            return safe(short_name);
         }
 
         public String getFigures() {
@@ -774,15 +781,24 @@ public class CricketMatchDetailResponse implements Serializable {
         @SerializedName("name")
         @Expose
         private String name;
+        @SerializedName("player_key")
+        @Expose
+        private String player_key;
         @SerializedName("overs")
         @Expose
         private String overs;
+        @SerializedName("balls")
+        @Expose
+        private Integer balls;
         @SerializedName("runs")
         @Expose
         private Integer runs;
         @SerializedName("wickets")
         @Expose
         private Integer wickets;
+        @SerializedName("maidens")
+        @Expose
+        private Integer maidens;
         @SerializedName("economy")
         @Expose
         private String economy;
@@ -791,8 +807,16 @@ public class CricketMatchDetailResponse implements Serializable {
             return safe(name);
         }
 
+        public String getPlayer_key() {
+            return safe(player_key);
+        }
+
         public String getOvers() {
             return safe(overs);
+        }
+
+        public int getBalls() {
+            return balls == null ? 0 : balls;
         }
 
         public int getRuns() {
@@ -801,6 +825,10 @@ public class CricketMatchDetailResponse implements Serializable {
 
         public int getWickets() {
             return wickets == null ? 0 : wickets;
+        }
+
+        public int getMaidens() {
+            return maidens == null ? 0 : maidens;
         }
 
         public String getEconomy() {

@@ -16,21 +16,18 @@ import java.util.*
 class CircularDotsLoader : CircularAbstractView {
 
     private var timer: Timer? = null
-    @JvmOverloads
     constructor(context: Context) : super(context) {
         initCordinates()
         initPaints()
         initShadowPaints()
     }
 
-    @JvmOverloads
     constructor(context: Context, attrs: AttributeSet) : super(context, attrs) {
         initAttributes(attrs)
         initCordinates()
         initPaints()
         initShadowPaints()
     }
-    @JvmOverloads
     constructor(context: Context, attrs: AttributeSet, defStyleAttr: Int) : super(
         context,
         attrs,

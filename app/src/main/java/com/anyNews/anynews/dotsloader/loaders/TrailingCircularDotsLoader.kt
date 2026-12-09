@@ -1,5 +1,7 @@
 package com.anyNews.anynews.dotsloader.loaders
 
+import android.os.Looper
+import androidx.core.content.ContextCompat
 import android.content.Context
 import android.os.Handler
 import android.util.AttributeSet
@@ -17,7 +19,7 @@ class TrailingCircularDotsLoader : LinearLayout, LoaderContract {
     var dotsRadius: Int = 50
     var bigCircleRadius: Int = 200
 
-    var circleColor: Int = resources.getColor(R.color.loader_selected)
+    var circleColor: Int = ContextCompat.getColor(context, R.color.loader_selected)
     var noOfTrailingDots: Int = 6
 
     var animDuration: Int = 2000
@@ -58,7 +60,7 @@ class TrailingCircularDotsLoader : LinearLayout, LoaderContract {
         this.bigCircleRadius = typedArray.getDimensionPixelSize(R.styleable.TrailingCircularDotsLoader_trailingcircular_bigCircleRadius, 200)
 
         this.circleColor = typedArray.getColor(R.styleable.TrailingCircularDotsLoader_trailingcircular_dotsColor,
-                resources.getColor(R.color.loader_selected))
+                ContextCompat.getColor(context, R.color.loader_selected))
 
         this.noOfTrailingDots = typedArray.getInt(R.styleable.TrailingCircularDotsLoader_trailingcircular_noOfTrailingDots, 6)
 
@@ -134,7 +136,7 @@ class TrailingCircularDotsLoader : LinearLayout, LoaderContract {
             if (i == noOfTrailingDots - 1) {
                 animSet.setAnimationListener(object : Animation.AnimationListener {
                     override fun onAnimationEnd(p0: Animation?) {
-                        Handler().postDelayed({
+                        Handler(Looper.getMainLooper()).postDelayed({
                             startLoading()
                         }, animDelay.toLong())
                     }

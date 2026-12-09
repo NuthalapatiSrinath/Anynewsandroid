@@ -1,5 +1,6 @@
 package com.anyNews.anynews.dotsloader.contracts
 
+import androidx.core.content.ContextCompat
 import android.content.Context
 import android.util.AttributeSet
 import android.view.animation.Interpolator
@@ -21,7 +22,7 @@ abstract class AbstractLinearLayout : LinearLayout, LoaderContract {
 
     var dotsDist: Int = 15
 
-    var dotsColor: Int = resources.getColor(R.color.loader_defalut)
+    var dotsColor: Int = ContextCompat.getColor(context, R.color.loader_defalut)
 
     abstract fun initView()
 

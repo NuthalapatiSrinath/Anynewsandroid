@@ -1,5 +1,6 @@
 package com.anyNews.anynews.dotsloader.loaders
 
+import androidx.core.content.ContextCompat
 import android.content.Context
 import android.util.AttributeSet
 import android.view.Gravity
@@ -34,9 +35,9 @@ class AllianceLoader : LinearLayout, LoaderContract {
             }
         }
 
-    var firsDotColor: Int = resources.getColor(android.R.color.holo_red_dark)
-    var secondDotColor: Int = resources.getColor(android.R.color.holo_green_dark)
-    var thirdDotColor: Int = resources.getColor(R.color.loader_selected)
+    var firsDotColor: Int = ContextCompat.getColor(context, android.R.color.holo_red_dark)
+    var secondDotColor: Int = ContextCompat.getColor(context, android.R.color.holo_green_dark)
+    var thirdDotColor: Int = ContextCompat.getColor(context, R.color.loader_selected)
 
     var animDuration: Int = 500
 
@@ -85,13 +86,13 @@ class AllianceLoader : LinearLayout, LoaderContract {
         this.distanceMultiplier = typedArray.getInteger(R.styleable.AllianceLoader_alliance_distanceMultiplier, 4)
 
         this.firsDotColor = typedArray.getColor(R.styleable.AllianceLoader_alliance_firstDotsColor,
-                resources.getColor(R.color.loader_selected))
+                ContextCompat.getColor(context, R.color.loader_selected))
 
         this.secondDotColor = typedArray.getColor(R.styleable.AllianceLoader_alliance_secondDotsColor,
-                resources.getColor(R.color.loader_selected))
+                ContextCompat.getColor(context, R.color.loader_selected))
 
         this.thirdDotColor = typedArray.getColor(R.styleable.AllianceLoader_alliance_thirdDotsColor,
-                resources.getColor(R.color.loader_selected))
+                ContextCompat.getColor(context, R.color.loader_selected))
 
         this.drawOnlyStroke = typedArray.getBoolean(R.styleable.AllianceLoader_alliance_drawOnlyStroke, false)
 

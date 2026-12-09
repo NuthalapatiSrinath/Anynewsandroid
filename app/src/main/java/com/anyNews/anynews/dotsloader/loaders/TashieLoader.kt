@@ -1,5 +1,6 @@
 package com.anyNews.anynews.dotsloader.loaders
 
+import androidx.core.content.ContextCompat
 import android.content.Context
 import android.util.AttributeSet
 import android.view.Gravity
@@ -57,7 +58,7 @@ class TashieLoader : AbstractLinearLayout {
         this.dotsRadius = typedArray.getDimensionPixelSize(R.styleable.TashieLoader_tashieloader_dotsRadius, 30)
         this.dotsDist = typedArray.getDimensionPixelSize(R.styleable.TashieLoader_tashieloader_dotsDist, 15)
         this.dotsColor = typedArray.getColor(R.styleable.TashieLoader_tashieloader_dotsColor,
-                resources.getColor(R.color.loader_selected))
+                ContextCompat.getColor(context, R.color.loader_selected))
 
         this.animDuration = typedArray.getInt(R.styleable.TashieLoader_tashieloader_animDur, 500)
 

@@ -152,6 +152,10 @@ public class CricketMiniPlayerManager {
      * idle depending on whether an active mini match is known.
      */
     private boolean shouldPollCricket() {
+        Activity a = activityRef.get();
+        if (a != null && !DailyUpdatesConfigHelper.isCricketEnabled(a)) {
+            return false;
+        }
         return miniPlayerEnabled;
     }
 
@@ -782,6 +786,10 @@ public class CricketMiniPlayerManager {
                 if (json == null) return;
                 Activity host = activityRef.get();
                 if (host == null || host.isFinishing()) return;
+                if (!DailyUpdatesConfigHelper.isCricketEnabled(host)) {
+                    applyActiveMatchPollResult(null);
+                    return;
+                }
                 R2CricketHelper.saveCricketMatchOnFromEdge(host, json);
                 applyActiveMatchPollResult(R2CricketHelper.parseActiveMatch(json));
             }));

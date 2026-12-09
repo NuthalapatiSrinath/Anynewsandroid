@@ -21,6 +21,7 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 
 import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.content.ContextCompat;
 import androidx.core.view.ViewCompat;
@@ -1086,17 +1087,27 @@ public class MatchCenterActivity extends AppCompatActivity {
         String[] cols = {"O", "M", "R", "W", "Eco"};
         float[] weights = {1.0f, 0.9f, 1.0f, 0.9f, 1.3f};
 
-        CricketMatchDetailResponse.Bowling sc = findBowling(inn, bowler.getName());
+        CricketMatchDetailResponse.Bowling sc = findBowlingForLive(inn, bowler);
+        int[] fig = parseBowlingWicketsRuns(bowler.getFigures());
         String o = !TextUtils.isEmpty(bowler.getOvers()) ? bowler.getOvers()
                 : (sc != null ? sc.getOvers() : "-");
-        String r = sc != null ? String.valueOf(sc.getRuns()) : "-";
-        String w = sc != null ? String.valueOf(sc.getWickets()) : "-";
+        String m = sc != null ? String.valueOf(sc.getMaidens()) : "-";
+        String r = sc != null ? String.valueOf(sc.getRuns())
+                : (fig[1] >= 0 ? String.valueOf(fig[1]) : "-");
+        String w = sc != null ? String.valueOf(sc.getWickets())
+                : (fig[0] >= 0 ? String.valueOf(fig[0]) : "-");
         String eco = !TextUtils.isEmpty(bowler.getEconomy()) ? bowler.getEconomy()
                 : (sc != null ? sc.getEconomy() : "-");
 
         LinearLayout cardView = card();
         cardView.addView(statHeader(R.drawable.ic_cmp_ball, "Bowling (1)", cols, weights, nameWeight));
-        String[] vals = {TextUtils.isEmpty(o) ? "-" : o, "-", r, w, TextUtils.isEmpty(eco) ? "-" : eco};
+        String[] vals = {
+                TextUtils.isEmpty(o) ? "-" : o,
+                m,
+                r,
+                w,
+                TextUtils.isEmpty(eco) ? "-" : eco
+        };
         cardView.addView(statRow(displayPlayerName(bowler.getName()) + " (Bowling)", false, vals, weights, nameWeight));
         return cardView;
     }
@@ -1190,12 +1201,64 @@ public class MatchCenterActivity extends AppCompatActivity {
         return null;
     }
 
-    private CricketMatchDetailResponse.Bowling findBowling(CricketMatchDetailResponse.Innings inn, String name) {
-        if (inn == null || inn.getBowling() == null || TextUtils.isEmpty(name)) return null;
+    /**
+     * Live bowler figures live on the fielding side's bowling rows, which are not
+     * always present on {@code is_current} innings (multi-innings / partial cards).
+     */
+    private CricketMatchDetailResponse.Bowling findBowlingForLive(
+            CricketMatchDetailResponse.Innings primary,
+            CricketMatchDetailResponse.Bowler bowler) {
+        if (bowler == null) return null;
+        CricketMatchDetailResponse.Bowling inPrimary =
+                findBowlingInInnings(primary, bowler.getName(), bowler.getShort_name());
+        if (inPrimary != null) return inPrimary;
+        List<CricketMatchDetailResponse.Innings> list =
+                detail != null ? detail.getScorecards() : null;
+        if (list == null || list.isEmpty()) return null;
+        CricketMatchDetailResponse.Bowling best = null;
+        int bestBalls = -1;
+        for (CricketMatchDetailResponse.Innings inn : list) {
+            if (inn == primary) continue;
+            CricketMatchDetailResponse.Bowling row =
+                    findBowlingInInnings(inn, bowler.getName(), bowler.getShort_name());
+            if (row == null) continue;
+            int balls = row.getBalls();
+            if (balls <= 0 && !TextUtils.isEmpty(row.getOvers())) {
+                balls = oversToBalls(row.getOvers());
+            }
+            if (balls > bestBalls) {
+                bestBalls = balls;
+                best = row;
+            }
+        }
+        return best;
+    }
+
+    private CricketMatchDetailResponse.Bowling findBowlingInInnings(
+            CricketMatchDetailResponse.Innings inn, String name, String shortName) {
+        if (inn == null || inn.getBowling() == null) return null;
         for (CricketMatchDetailResponse.Bowling b : inn.getBowling()) {
-            if (namesMatch(b.getName(), name)) return b;
+            if (namesMatch(b.getName(), name) || namesMatch(b.getName(), shortName)) {
+                return b;
+            }
         }
         return null;
+    }
+
+    /** CREX {@code bwr} style: wickets-runs (e.g. {@code 1-25}). Returns {-1,-1} if unknown. */
+    private static int[] parseBowlingWicketsRuns(@Nullable String figures) {
+        if (TextUtils.isEmpty(figures)) return new int[]{-1, -1};
+        String s = figures.trim().replace('/', '-');
+        int dash = s.indexOf('-');
+        if (dash <= 0) return new int[]{-1, -1};
+        try {
+            return new int[]{
+                    Integer.parseInt(s.substring(0, dash).trim()),
+                    Integer.parseInt(s.substring(dash + 1).trim())
+            };
+        } catch (NumberFormatException ignored) {
+            return new int[]{-1, -1};
+        }
     }
 
     private static boolean namesMatch(String a, String b) {

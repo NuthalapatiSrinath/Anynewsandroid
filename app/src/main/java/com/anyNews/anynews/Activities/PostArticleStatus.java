@@ -1198,6 +1198,7 @@ public class PostArticleStatus extends AppCompatActivity {
     }
 
     /** @deprecated kept for external call compatibility; use {@link #getUserPosts(int)} */
+    @Deprecated
     public void getDisrics(int status) {
         getUserPosts(status);
     }

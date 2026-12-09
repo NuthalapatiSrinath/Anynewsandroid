@@ -38,8 +38,10 @@ public final class FeedAdConfig {
     /** Feed native unit selection — July: primary only. */
     public static final String MODE_PRIMARY_ONLY = "primary_only";
     /** @deprecated Dual-unit removed; kept for compile/compat only. */
+    @Deprecated
     public static final String MODE_PRIMARY_THEN_SECONDARY = "primary_then_secondary";
     /** @deprecated Dual-unit removed; kept for compile/compat only. */
+    @Deprecated
     public static final String MODE_SECONDARY_ONLY = "secondary_only";
 
     /** Production feed native unit (July / code / strings fallback). */
@@ -116,6 +118,7 @@ public final class FeedAdConfig {
      * July: one unit only (no secondary waterfall).
      * @deprecated Prefer {@link #DEFAULT_NATIVE_AD_UNIT_MODE}.
      */
+    @Deprecated
     public static final boolean DEFAULT_USE_SECOND_NATIVE = false;
 
     /** July feed native unit mode: primary only. */

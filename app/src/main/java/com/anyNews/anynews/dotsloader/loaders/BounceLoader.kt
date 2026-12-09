@@ -1,5 +1,6 @@
 package com.anyNews.anynews.dotsloader.loaders
 
+import androidx.core.content.ContextCompat
 import android.content.Context
 import android.util.AttributeSet
 import android.view.View
@@ -19,10 +20,10 @@ import com.anyNews.anynews.R
 class BounceLoader : LinearLayout, LoaderContract {
 
     var ballRadius: Int = 60
-    var ballColor: Int = resources.getColor(android.R.color.holo_red_dark)
+    var ballColor: Int = ContextCompat.getColor(context, android.R.color.holo_red_dark)
 
     var showShadow: Boolean = true
-    var shadowColor: Int = resources.getColor(android.R.color.black)
+    var shadowColor: Int = ContextCompat.getColor(context, android.R.color.black)
 
     var animDuration: Int = 1500
         set(value) {
@@ -70,10 +71,10 @@ class BounceLoader : LinearLayout, LoaderContract {
 
         this.ballRadius = typedArray.getDimensionPixelSize(R.styleable.BounceLoader_bounce_ballRadius, 60)
         this.ballColor = typedArray.getColor(R.styleable.BounceLoader_bounce_ballColor,
-                resources.getColor(android.R.color.holo_red_dark))
+                ContextCompat.getColor(context, android.R.color.holo_red_dark))
 
         this.shadowColor = typedArray.getColor(R.styleable.BounceLoader_bounce_shadowColor,
-                resources.getColor(android.R.color.black))
+                ContextCompat.getColor(context, android.R.color.black))
 
         this.showShadow = typedArray.getBoolean(R.styleable.BounceLoader_bounce_showShadow, true)
         this.animDuration = typedArray.getInt(R.styleable.BounceLoader_bounce_animDuration, 1500)

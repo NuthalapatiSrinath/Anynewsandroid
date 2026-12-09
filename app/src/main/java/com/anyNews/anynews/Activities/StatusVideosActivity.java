@@ -575,6 +575,7 @@ public class StatusVideosActivity extends AppCompatActivity {
     }
 
     /** @deprecated Prefer {@link #isPublishedInStatusWindow(ModelClass.Datum, long, long)}. */
+    @Deprecated
     static boolean isPublishedInStatusWindow(ModelClass.Datum d, long nowMs) {
         return isPublishedInStatusWindow(
                 d, nowMs, StatusVideosDaysConfig.DEFAULT_DAYS * 24L * 60L * 60L * 1000L);

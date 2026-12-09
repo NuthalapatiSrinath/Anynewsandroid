@@ -1,5 +1,6 @@
 package com.anyNews.anynews.dotsloader.loaders
 
+import androidx.core.content.ContextCompat
 import android.content.Context
 import android.util.AttributeSet
 import android.view.View
@@ -18,7 +19,7 @@ import com.anyNews.anynews.dotsloader.contracts.LoaderContract
 class RotatingCircularDotsLoader : LinearLayout, LoaderContract {
 
     var dotsRadius: Int = 30
-    var dotsColor: Int = resources.getColor(R.color.loader_selected)
+    var dotsColor: Int = ContextCompat.getColor(context, R.color.loader_selected)
     var bigCircleRadius: Int = 90
 
     var animDuration: Int = 5000
@@ -55,7 +56,7 @@ class RotatingCircularDotsLoader : LinearLayout, LoaderContract {
         this.dotsRadius = typedArray.getDimensionPixelSize(R.styleable.RotatingCircularDotsLoader_rotatingcircular_dotsRadius, 30)
 
         this.dotsColor = typedArray.getColor(R.styleable.RotatingCircularDotsLoader_rotatingcircular_dotsColor,
-                resources.getColor(R.color.loader_selected))
+                ContextCompat.getColor(context, R.color.loader_selected))
 
         this.bigCircleRadius = typedArray.getDimensionPixelSize(R.styleable.RotatingCircularDotsLoader_rotatingcircular_bigCircleRadius, 90)
 

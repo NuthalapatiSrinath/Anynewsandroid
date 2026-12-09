@@ -1,5 +1,7 @@
 package com.anyNews.anynews.dotsloader.loaders
 
+import android.os.Looper
+import androidx.core.content.ContextCompat
 import android.content.Context
 import android.os.Handler
 import android.util.AttributeSet
@@ -49,11 +51,11 @@ class LazyLoader : ThreeDotsBaseView {
         this.dotsRadius = typedArray.getDimensionPixelSize(R.styleable.LazyLoader_lazyloader_dotsRadius, 30)
         this.dotsDist = typedArray.getDimensionPixelSize(R.styleable.LazyLoader_lazyloader_dotsDist, 15)
         this.firstDotColor = typedArray.getColor(R.styleable.LazyLoader_lazyloader_firstDotColor,
-                resources.getColor(R.color.loader_selected))
+                ContextCompat.getColor(context, R.color.loader_selected))
         this.secondDotColor = typedArray.getColor(R.styleable.LazyLoader_lazyloader_secondDotColor,
-                resources.getColor(R.color.loader_selected))
+                ContextCompat.getColor(context, R.color.loader_selected))
         this.thirdDotColor = typedArray.getColor(R.styleable.LazyLoader_lazyloader_thirdDotColor,
-                resources.getColor(R.color.loader_selected))
+                ContextCompat.getColor(context, R.color.loader_selected))
 
         this.animDuration = typedArray.getInt(R.styleable.LazyLoader_lazyloader_animDur, 500)
 
@@ -114,14 +116,14 @@ class LazyLoader : ThreeDotsBaseView {
 
         val trans2Anim = getTranslateAnim()
 
-        Handler().postDelayed({
+        Handler(Looper.getMainLooper()).postDelayed({
             secondCircle.startAnimation(trans2Anim)
         }, firstDelayDuration.toLong())
 
 
         val trans3Anim = getTranslateAnim()
 
-        Handler().postDelayed({
+        Handler(Looper.getMainLooper()).postDelayed({
             thirdCircle.startAnimation(trans3Anim)
         }, secondDelayDuration.toLong())
 

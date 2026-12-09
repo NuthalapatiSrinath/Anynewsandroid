@@ -46,8 +46,11 @@ public final class DailyUpdatesConfigHelper {
                     app, Constants.DAILY_UPDATES_CONFIG_JSON, o.toString(), Constants.PREF_NAME);
             putBool(app, Constants.DU_PANCHANGAM_ENABLED, o.optBoolean("panchangam_enabled", true));
             putBool(app, Constants.DU_RASHI_ENABLED, o.optBoolean("rashi_enabled", true));
-            putBool(app, Constants.DU_CRICKET_ENABLED, o.optBoolean("cricket_enabled", true));
-            if (o.has("cricket_match_on")) {
+            boolean cricketEnabled = o.optBoolean("cricket_enabled", true);
+            putBool(app, Constants.DU_CRICKET_ENABLED, cricketEnabled);
+            if (!cricketEnabled) {
+                putBool(app, Constants.DU_CRICKET_MATCH_ON, false);
+            } else if (o.has("cricket_match_on")) {
                 putBool(app, Constants.DU_CRICKET_MATCH_ON, o.optBoolean("cricket_match_on", false));
             }
             putBool(app, Constants.DU_MANA_ZILLA_ENABLED, o.optBoolean("mana_zilla_enabled", true));
@@ -351,6 +354,9 @@ public final class DailyUpdatesConfigHelper {
 
     public static void saveCricketMatchOn(@Nullable Context context, boolean on) {
         if (context == null) return;
+        if (!isCricketEnabled(context)) {
+            on = false;
+        }
         putBool(context.getApplicationContext(), Constants.DU_CRICKET_MATCH_ON, on);
     }
 

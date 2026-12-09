@@ -1,5 +1,6 @@
 package com.anyNews.anynews.dotsloader.basicviews
 
+import androidx.core.content.ContextCompat
 import android.content.Context
 import android.util.AttributeSet
 import com.anyNews.anynews.dotsloader.contracts.AbstractLinearLayout
@@ -10,11 +11,11 @@ import com.anyNews.anynews.R
  */
 abstract class ThreeDotsBaseView : AbstractLinearLayout {
 
-    var firstDotColor: Int = resources.getColor(R.color.loader_defalut)
+    var firstDotColor: Int = ContextCompat.getColor(context, R.color.loader_defalut)
 
-    var secondDotColor: Int = resources.getColor(R.color.loader_defalut)
+    var secondDotColor: Int = ContextCompat.getColor(context, R.color.loader_defalut)
 
-    var thirdDotColor: Int = resources.getColor(R.color.loader_defalut)
+    var thirdDotColor: Int = ContextCompat.getColor(context, R.color.loader_defalut)
 
     protected lateinit var firstCircle: CircleView
     protected lateinit var secondCircle: CircleView

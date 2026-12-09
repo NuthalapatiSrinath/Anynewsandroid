@@ -1,5 +1,6 @@
 package com.anyNews.anynews.dotsloader.loaders
 
+import androidx.core.content.ContextCompat
 import android.content.Context
 import android.util.AttributeSet
 import android.view.Gravity
@@ -30,8 +31,8 @@ class ZeeLoader : LinearLayout, LoaderContract {
             }
         }
 
-    var firsDotColor: Int = resources.getColor(R.color.loader_selected)
-    var secondDotColor: Int = resources.getColor(R.color.loader_selected)
+    var firsDotColor: Int = ContextCompat.getColor(context, R.color.loader_selected)
+    var secondDotColor: Int = ContextCompat.getColor(context, R.color.loader_selected)
 
     var animDuration: Int = 500
 
@@ -73,10 +74,10 @@ class ZeeLoader : LinearLayout, LoaderContract {
         this.distanceMultiplier = typedArray.getInteger(R.styleable.ZeeLoader_zee_distanceMultiplier, 4)
 
         this.firsDotColor = typedArray.getColor(R.styleable.ZeeLoader_zee_firstDotsColor,
-                resources.getColor(R.color.loader_selected))
+                ContextCompat.getColor(context, R.color.loader_selected))
 
         this.secondDotColor = typedArray.getColor(R.styleable.ZeeLoader_zee_secondDotsColor,
-                resources.getColor(R.color.loader_selected))
+                ContextCompat.getColor(context, R.color.loader_selected))
 
         this.animDuration = typedArray.getInt(R.styleable.ZeeLoader_zee_animDuration, 500)
 

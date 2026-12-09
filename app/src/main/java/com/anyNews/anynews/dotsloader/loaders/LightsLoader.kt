@@ -1,5 +1,6 @@
 package com.anyNews.anynews.dotsloader.loaders
 
+import androidx.core.content.ContextCompat
 import android.content.Context
 import android.util.AttributeSet
 import android.view.ViewTreeObserver
@@ -22,7 +23,7 @@ class LightsLoader : LinearLayout, LoaderContract {
     var circleRadius: Int = 30
     var circleDistance: Int = 10
 
-    var circleColor: Int = resources.getColor(android.R.color.holo_purple)
+    var circleColor: Int = ContextCompat.getColor(context, android.R.color.holo_purple)
 
     private var calWidthHeight: Int = 0
 
@@ -61,7 +62,7 @@ class LightsLoader : LinearLayout, LoaderContract {
         circleDistance = typedArray.getDimensionPixelSize(R.styleable.LightsLoader_lights_circleDistance, 10)
 
         circleColor = typedArray.getColor(R.styleable.LightsLoader_lights_circleColor,
-                resources.getColor(android.R.color.holo_purple))
+                ContextCompat.getColor(context, android.R.color.holo_purple))
 
         typedArray.recycle()
     }

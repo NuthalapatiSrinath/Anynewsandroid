@@ -55,6 +55,25 @@ public final class R2DailyUpdatesHelper {
         return String.format(Locale.US, "%s/daily/lang/%d/page/0.json", base, lang);
     }
 
+    /**
+     * Telugu hub chrome: one national CDN object for cricket/fuel/stock/etc.
+     * District geo bundles are only for {@code local_headlines} (Mana Zilla).
+     */
+    @NonNull
+    public static String primaryBundleUrl(int languageId, int stateId, int distId) {
+        final int lang = Math.max(0, languageId);
+        if (lang == DailyUpdatesConfigHelper.TELUGU_LANGUAGE_ID) {
+            return bundleUrl(lang, 0, 0);
+        }
+        return bundleUrl(lang, stateId, distId);
+    }
+
+    @NonNull
+    private static String geoHeadlinesUrl(int languageId, int stateId, int distId) {
+        if (stateId <= 0 && distId <= 0) return "";
+        return bundleUrl(languageId, stateId, distId);
+    }
+
     public static void fetchAsync(
             int languageId,
             int stateId,
@@ -64,7 +83,8 @@ public final class R2DailyUpdatesHelper {
             callback.onResult(null, "r2_disabled");
             return;
         }
-        final String url = bundleUrl(languageId, stateId, distId);
+        final String url = primaryBundleUrl(languageId, stateId, distId);
+        final String geoHeadlines = geoHeadlinesUrl(languageId, stateId, distId);
         EXEC.execute(
                 () -> {
                     JsonObject body = fetchSync(url);
@@ -72,6 +92,9 @@ public final class R2DailyUpdatesHelper {
                             && body.has("success")
                             && body.get("success").isJsonPrimitive()
                             && body.get("success").getAsBoolean()) {
+                        if (!geoHeadlines.isEmpty()) {
+                            body = mergeGeoLocalHeadlines(body, fetchSync(geoHeadlines));
+                        }
                         callback.onResult(body, null);
                         return;
                     }
@@ -81,12 +104,28 @@ public final class R2DailyUpdatesHelper {
                                 && national.has("success")
                                 && national.get("success").isJsonPrimitive()
                                 && national.get("success").getAsBoolean()) {
+                            if (!geoHeadlines.isEmpty()) {
+                                national = mergeGeoLocalHeadlines(national, fetchSync(geoHeadlines));
+                            }
                             callback.onResult(national, null);
                             return;
                         }
                     }
                     callback.onResult(null, "r2_miss");
                 });
+    }
+
+    @NonNull
+    private static JsonObject mergeGeoLocalHeadlines(
+            @NonNull JsonObject national, @Nullable JsonObject geo) {
+        if (geo == null
+                || !geo.has("local_headlines")
+                || geo.get("local_headlines").isJsonNull()) {
+            return national;
+        }
+        JsonObject merged = national.deepCopy();
+        merged.add("local_headlines", geo.get("local_headlines"));
+        return merged;
     }
 
     @Nullable

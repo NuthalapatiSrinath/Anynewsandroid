@@ -18,30 +18,14 @@
     <uses-permission
         android:name="android.permission.READ_EXTERNAL_STORAGE"
         android:maxSdkVersion="32" />
-    <!-- Play photo/video policy: never declare READ_MEDIA_IMAGES / READ_MEDIA_VIDEO (use system pickers). -->
-    <uses-permission
-        android:name="android.permission.READ_MEDIA_IMAGES"
-        tools:node="remove" />
-    <uses-permission
-        android:name="android.permission.READ_MEDIA_VIDEO"
-        tools:node="remove" />
+    <!-- Play photo/video policy: never declare READ_MEDIA_* (use system pickers).
+         Re-add tools:node="remove" stubs if a dependency merges those permissions. -->
     <uses-permission android:name="android.permission.VIBRATE" />
     <uses-permission android:name="com.google.android.gms.permission.AD_ID" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
     <uses-permission android:name="android.permission.MANAGE_DOCUMENTS" />
 
-    <uses-permission
-        android:name="android.permission.READ_PHONE_STATE"
-        tools:node="remove" />
-    <uses-permission
-        android:name="android.permission.RECEIVE_SMS"
-        tools:node="remove" />
-    <uses-permission
-        android:name="android.permission.READ_SMS"
-        tools:node="remove" />
-    <uses-permission
-        android:name="android.permission.SEND_SMS"
-        tools:node="remove" />
+    <!-- SMS / phone read permissions stripped from legacy SDK merges via tools:node=remove when needed. -->
     <queries>
         <!-- Explicit apps you know in advance about: -->
         <package android:name="com.anyNews.anynews"/>
@@ -431,7 +415,7 @@
             android:theme="@style/CropImageTheme"
             android:exported="false"
             android:screenOrientation="portrait"
-            tools:replace="android:exported,android:theme" />
+            tools:replace="android:exported" />
         <activity
             android:name=".Activities.SearchActivity"
             android:theme="@style/AppTheme"

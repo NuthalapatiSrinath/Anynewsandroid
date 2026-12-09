@@ -131,8 +131,11 @@ android {
         // 623: release — Way2 native ads UI, fuel tile sync, share fixes + working-tree dev changes
         // 624: gold Gemini — feed poll prefs refresh, history union, hub gold listener
         // 627: Play Store release — remove edge debug HUD overlay
-        versionCode 628
-        versionName "3.42.143"
+        // 630: release — Infer @Nullsafe compile classpath, @Deprecated dep-ann, dotsloader Kotlin warnings
+        // 631: cricket DU — national cricket_enabled wins over stale active_match.json match_on
+        // 632: Play Console GMA — play-services-ads 24.9.0 + Meta mediation 6.21.0.0
+        versionCode 632
+        versionName "3.42.147"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         renderscriptTargetApi 33
         renderscriptSupportModeEnabled true
@@ -219,10 +222,6 @@ android {
     }
 
 
-    dexOptions {
-        preDexLibraries = false
-        javaMaxHeapSize "4g"
-    }
     packagingOptions {
         // Strip files that are never loaded at runtime. Safe: removes only
         // bundled source dumps (android-query-full ships .java), license text,
@@ -259,6 +258,8 @@ android {
 }
 
 dependencies {
+    // Facebook SDK ships Infer @Nullsafe stubs; compileOnly supplies Nullsafe$Mode for javac.
+    compileOnly 'com.facebook.infer.annotation:infer-annotation:0.18.0'
     implementation 'com.android.installreferrer:installreferrer:2.2'
     // Referral integrity token collection. Server verification remains authoritative.
     implementation 'com.google.android.play:integrity:1.4.0'
@@ -331,11 +332,11 @@ dependencies {
     implementation 'com.github.bumptech.glide:glide:4.12.0'
     implementation "com.github.skydoves:progressview:1.1.2"
     implementation 'com.facebook.android:facebook-android-sdk:5.15.3'
-    implementation 'com.google.android.gms:play-services-ads:22.2.0'
-    implementation 'com.google.ads.mediation:facebook:6.15.0.0'
-    implementation 'com.facebook.android:audience-network-sdk:6.15.0'
+    implementation 'com.google.android.gms:play-services-ads:24.9.0'
+    implementation 'com.google.ads.mediation:facebook:6.21.0.0'
+    implementation 'com.facebook.android:audience-network-sdk:6.21.0'
     implementation 'com.github.gturedi:StatefulLayout:1.2.2'
-    implementation 'com.google.android.ump:user-messaging-platform:2.2.0'
+    implementation 'com.google.android.ump:user-messaging-platform:3.1.0'
 //    implementation project(':nativetemplates')
     implementation 'androidx.core:core-splashscreen:1.0.0-beta02'
     implementation 'com.facebook.android:facebook-applinks:5.15.3'

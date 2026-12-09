@@ -114,6 +114,7 @@ public final class R2MainFeedHelper {
     }
 
     /** @deprecated use {@link #pageUrl(int, int, boolean, int, int, int)} */
+    @Deprecated
     @NonNull
     public static String pageUrl(
             int languageId, int pageIndex, boolean special, int categoryId) {
@@ -121,6 +122,7 @@ public final class R2MainFeedHelper {
     }
 
     /** @deprecated use {@link #pageUrl(int, int, boolean, int, int, int)} */
+    @Deprecated
     @NonNull
     public static String pageUrl(int languageId, int pageIndex) {
         return pageUrl(languageId, pageIndex, false, 0, 0, 0);
