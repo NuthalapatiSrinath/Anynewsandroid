@@ -106,6 +106,7 @@ public final class R2CricketHelper {
     public static void saveCricketMatchOnFromEdge(
             @Nullable Context context, @Nullable JsonObject body) {
         if (context == null || body == null) return;
+        if (!DailyUpdatesConfigHelper.isCricketEnabled(context)) return;
         try {
             if (body.has("cricket_match_on") && !body.get("cricket_match_on").isJsonNull()) {
                 DailyUpdatesConfigHelper.saveCricketMatchOn(

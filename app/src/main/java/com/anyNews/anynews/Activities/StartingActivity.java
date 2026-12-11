@@ -87,6 +87,7 @@ import com.anyNews.anynews.Utils.SharePublicBaseHelper;
 import com.anyNews.anynews.Utils.Logone;
 import com.anyNews.anynews.Utils.BootstrapUrlRetryHelper;
 import com.anyNews.anynews.Utils.NetworkCallDeduper;
+import com.anyNews.anynews.Utils.FcmSyncHelper;
 import com.anyNews.anynews.Utils.OpenPathCache;
 import com.anyNews.anynews.Utils.TranslatorPackHelper;
 import com.anyNews.anynews.Utils.OpenPathFeedPrefetcher;
@@ -1833,8 +1834,11 @@ public class StartingActivity extends AppCompatActivity {
     private String resolveFcmToken(Task<String> task, String fallback) {
         if (task != null && task.isSuccessful() && task.getResult() != null && !task.getResult().isEmpty()) {
             String resolved = task.getResult();
-            SharedPrefsData.putString(getApplicationContext(), Constants.FCM_TOKEN, resolved, Constants.PREF_NAME);
-            return resolved;
+            if (FcmSyncHelper.isValidFcmToken(resolved)) {
+                SharedPrefsData.putString(
+                        getApplicationContext(), Constants.FCM_TOKEN, resolved, Constants.PREF_NAME);
+                return resolved;
+            }
         }
         return fallback != null ? fallback : "";
     }
@@ -1869,6 +1873,7 @@ public class StartingActivity extends AppCompatActivity {
                         && (currentToken == null || !resolved.equals(currentToken))) {
                     showLog("OpenPath: FCM token updated in background");
                 }
+                FcmSyncHelper.syncFcmIfNeeded(getApplicationContext());
             });
         } catch (Exception e) {
             e.printStackTrace();
@@ -2018,6 +2023,9 @@ public class StartingActivity extends AppCompatActivity {
             showLog("OpenPath: skip Splash_Screen/splash_config on lean open"
                     + (configOnly ? " (configOnly→Home refresher)" : ""));
             if (!configOnly) {
+                refreshFcmTokenInBackground(
+                        SharedPrefsData.getString(
+                                getApplicationContext(), Constants.FCM_TOKEN, Constants.PREF_NAME));
                 routeReturningUser();
             }
             return;
@@ -2132,8 +2140,13 @@ public class StartingActivity extends AppCompatActivity {
                         // if getting null then uninstall app
 
                         Integer draftFromServer = startActivityReqModel.getData().getDraftId();
-                        SharedPrefsData.putInt(getApplicationContext(), Constants.DraftID,
-                                draftFromServer != null ? draftFromServer : 0, Constants.PREF_NAME);
+                        int persistedDraft =
+                                draftFromServer != null ? draftFromServer : 0;
+                        SharedPrefsData.putInt(
+                                getApplicationContext(), Constants.DraftID, persistedDraft, Constants.PREF_NAME);
+                        if (persistedDraft > 0) {
+                            FcmSyncHelper.onDraftIdAvailable(getApplicationContext());
+                        }
                         // Never wipe a returning user's remembered language with server 0 —
                         // that re-forced "Select Content Language" for Play Store devices.
                         int previousLangId = SharedPrefsData.getInt(

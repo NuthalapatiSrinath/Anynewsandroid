@@ -26,6 +26,7 @@ import androidx.appcompat.app.AlertDialog;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.app.NotificationManagerCompat;
 
+import com.anyNews.anynews.Pojo.ActiveMatch;
 import com.anyNews.anynews.Pojo.EncreptionRequest;
 import com.anyNews.anynews.Pojo.EncritonRequestData;
 import com.anyNews.anynews.Pojo.LanguageSelectionRequest;
@@ -39,6 +40,7 @@ import com.anyNews.anynews.Utils.DailyUpdatesArtHelper;
 import com.anyNews.anynews.Utils.DailyUpdatesConfigHelper;
 import com.anyNews.anynews.Utils.DailyUpdatesLabels;
 import com.anyNews.anynews.Utils.DistrictLabelHelper;
+import com.anyNews.anynews.Utils.FcmSyncHelper;
 import com.anyNews.anynews.Utils.FlashNewsChipHelper;
 import com.anyNews.anynews.Utils.FooterTabLabels;
 import com.anyNews.anynews.Utils.JobsConfigHelper;
@@ -46,6 +48,7 @@ import com.anyNews.anynews.Utils.LanguageFeedInvalidator;
 import com.anyNews.anynews.Utils.LocalUpdatesConfigHelper;
 import com.anyNews.anynews.Utils.ModelClass;
 import com.anyNews.anynews.Utils.NetworkCallDeduper;
+import com.anyNews.anynews.Utils.R2CricketHelper;
 import com.anyNews.anynews.Utils.R2DailyUpdatesHelper;
 import com.anyNews.anynews.Utils.SelectionListCache;
 import com.anyNews.anynews.Utils.SharedPrefsData;
@@ -76,6 +79,7 @@ public final class DailyUpdatesController {
     private static final String CACHE_DIST = "du_mana_cache_dist";
     private static final String CACHE_AT = "du_mana_cache_at";
     private static final long CACHE_TTL_MS = 3 * 60 * 1000L;
+    private static final Gson GSON = new Gson();
 
     public interface HostCallbacks {
         /** Open Flash News feed (kept reachable from the Daily Updates page chip). */
@@ -615,6 +619,7 @@ public final class DailyUpdatesController {
         } catch (Exception ignored) {
         }
         host.runOnUiThread(() -> {
+            bindCricketFromDailyEdge(body);
             paintStockSummary(DailyUpdatesConfigHelper.stockSummaryJson(host));
             bindFlashStripVisibility();
             paintCachedManaTitles();
@@ -628,6 +633,70 @@ public final class DailyUpdatesController {
                 fetchManaHeadlines(true);
             }
         });
+    }
+
+    private void bindCricketFromDailyEdge(@NonNull JsonObject body) {
+        if (!DailyUpdatesConfigHelper.isCricketEnabled(host)) {
+            paintCricketCopy(null);
+            return;
+        }
+        ActiveMatch fromBundle = null;
+        if (body.has("cricket_active_match")
+                && body.get("cricket_active_match").isJsonObject()) {
+            try {
+                fromBundle = GSON.fromJson(
+                        body.get("cricket_active_match"), ActiveMatch.class);
+            } catch (Exception ignored) {
+            }
+        }
+        if (DailyUpdatesConfigHelper.isCricketCardVisible(host)) {
+            paintCricketCopy(fromBundle);
+            refreshCricketScoresFromR2Only();
+        } else {
+            paintCricketCopy(null);
+        }
+    }
+
+    private void refreshCricketScoresFromR2Only() {
+        if (!DailyUpdatesConfigHelper.isCricketCardVisible(host)) return;
+        if (!R2CricketHelper.isEnabled()) return;
+        R2CricketHelper.fetchActiveMatchAsync((json, failure) -> host.runOnUiThread(() -> {
+            if (host.isFinishing() || json == null) return;
+            if (!DailyUpdatesConfigHelper.isCricketCardVisible(host)) {
+                reflowGrid();
+                return;
+            }
+            paintCricketCopy(R2CricketHelper.parseActiveMatch(json));
+        }));
+    }
+
+    private void paintCricketCopy(@Nullable ActiveMatch match) {
+        TextView copy = root.findViewById(R.id.du_cricket_copy);
+        if (copy == null) return;
+        if (match == null || TextUtils.isEmpty(match.getMatch_id())) {
+            setTextIfPresent(R.id.du_cricket_copy, DailyUpdatesLabels.cricketCopy(host));
+            return;
+        }
+        String t1 = cricketTeamLabel(match.getTeam1_name(), match.getTeam1_code());
+        String t2 = cricketTeamLabel(match.getTeam2_name(), match.getTeam2_code());
+        String line1 = match.scoreLine(t1, match.getTeam1_score(), match.getTeam1_overs());
+        String line2 = match.scoreLine(t2, match.getTeam2_score(), match.getTeam2_overs());
+        StringBuilder sb = new StringBuilder();
+        if (!TextUtils.isEmpty(line1)) sb.append(line1);
+        if (!TextUtils.isEmpty(line2)) {
+            if (sb.length() > 0) sb.append('\n');
+            sb.append(line2);
+        }
+        if (sb.length() == 0) {
+            setTextIfPresent(R.id.du_cricket_copy, DailyUpdatesLabels.cricketCopy(host));
+        } else {
+            copy.setText(sb.toString());
+        }
+    }
+
+    private static String cricketTeamLabel(@Nullable String name, @Nullable String code) {
+        if (!TextUtils.isEmpty(name) && !name.equalsIgnoreCase(code)) return name;
+        return code == null ? "" : code;
     }
 
     private void softFallOriginDuChrome() {
@@ -1943,6 +2012,7 @@ public final class DailyUpdatesController {
                                 new Gson().fromJson(plain, UpdateStateResponse.class);
                         if (model != null && Boolean.TRUE.equals(model.getSuccess())) {
                             DistrictLabelHelper.saveSelected(host, distId, name);
+                            FcmSyncHelper.syncFcmIfNeeded(host.getApplicationContext());
                         }
                     } catch (Exception ignored) {
                     }

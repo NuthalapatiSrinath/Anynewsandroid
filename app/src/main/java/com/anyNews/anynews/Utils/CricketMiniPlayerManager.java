@@ -153,8 +153,13 @@ public class CricketMiniPlayerManager {
      */
     private boolean shouldPollCricket() {
         Activity a = activityRef.get();
-        if (a != null && !DailyUpdatesConfigHelper.isCricketEnabled(a)) {
-            return false;
+        if (a != null) {
+            if (!DailyUpdatesConfigHelper.isCricketEnabled(a)) {
+                return false;
+            }
+            if (!DailyUpdatesConfigHelper.isCricketMatchOn(a)) {
+                return false;
+            }
         }
         return miniPlayerEnabled;
     }
@@ -786,11 +791,11 @@ public class CricketMiniPlayerManager {
                 if (json == null) return;
                 Activity host = activityRef.get();
                 if (host == null || host.isFinishing()) return;
-                if (!DailyUpdatesConfigHelper.isCricketEnabled(host)) {
+                if (!DailyUpdatesConfigHelper.isCricketEnabled(host)
+                        || !DailyUpdatesConfigHelper.isCricketMatchOn(host)) {
                     applyActiveMatchPollResult(null);
                     return;
                 }
-                R2CricketHelper.saveCricketMatchOnFromEdge(host, json);
                 applyActiveMatchPollResult(R2CricketHelper.parseActiveMatch(json));
             }));
             return;

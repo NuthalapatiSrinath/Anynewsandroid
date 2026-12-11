@@ -31,6 +31,7 @@ import com.anyNews.anynews.Services.RestApiClient;
 import com.anyNews.anynews.Utils.Allsharedpreference;
 import com.anyNews.anynews.Utils.Constants;
 import com.anyNews.anynews.Utils.DistrictLabelHelper;
+import com.anyNews.anynews.Utils.FcmSyncHelper;
 import com.anyNews.anynews.Utils.FontSettingsHelper;
 import com.anyNews.anynews.Utils.LanguageFeedInvalidator;
 import com.anyNews.anynews.Utils.SelectionListCache;
@@ -214,6 +215,7 @@ public class LanguageAdopter extends RecyclerView.Adapter<LanguageAdopter.ViewHo
 
                     showLog("API REQUEST R "+languageSelectionResponse.toString());
                     if (languageSelectionResponse != null && languageSelectionResponse.getSuccess()) {
+                        FcmSyncHelper.syncFcmIfNeeded(context.getApplicationContext());
 
                         prefManager.setShared_Booleen(Allsharedpreference.Language, true);
 

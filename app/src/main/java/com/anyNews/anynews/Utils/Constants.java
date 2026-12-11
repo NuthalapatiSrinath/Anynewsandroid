@@ -28,6 +28,8 @@ public class Constants {
     public static String INSTALL_UUID = "INSTALL_UUID";
 
     public static String FCM_TOKEN = "FCM_TOKEN";
+    /** Gson fingerprint of last successful {@code Update_Device_FCM_Token} (see FcmSyncHelper). */
+    public static String LAST_CONFIRMED_FCM_SYNC = "last_confirmed_fcm_sync";
     public static String USER_SESSION_ID = "user_session_id";
     public static String HOME_SCREEN = "HOME_SCREEN";
     public static final String Channel_ID=  "AnyNewsApp";
@@ -657,7 +659,7 @@ public class Constants {
      * Offline Advertise / jatakam WhatsApp (no splash/server needed).
      * Last admin Configuration value (2026-09-24); prefs/splash may still update cache.
      */
-    public static final String FULL_JATAKAM_WHATSAPP_HARDCODED = "9346532339";
+    public static final String FULL_JATAKAM_WHATSAPP_HARDCODED = "7993531666";
     /**
      * Default raasi for calendar flip page (0-based 0–11 after parse).
      * Splash {@code default_rashi_id}: 1–12, 0–11, or mesha…meena.

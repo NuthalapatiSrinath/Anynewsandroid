@@ -144,6 +144,7 @@ import com.bumptech.glide.request.target.SimpleTarget;
 import com.bumptech.glide.request.transition.Transition;
 import com.facebook.ads.AdOptionsView;
 import com.facebook.ads.NativeAdLayout;
+import com.google.ads.interactivemedia.v3.api.Ad;
 import com.google.ads.interactivemedia.v3.api.AdDisplayContainer;
 import com.google.ads.interactivemedia.v3.api.AdErrorEvent;
 import com.google.ads.interactivemedia.v3.api.AdEvent;
@@ -695,14 +696,42 @@ public class FlipperAdapter extends BaseAdapter implements YouTubePlayer.OnIniti
                 || !seat.getPostType().equalsIgnoreCase("ad")) {
             return;
         }
-        Integer reqPos = seat.getAd_req_position();
-        if (reqPos == null || reqPos <= 0) {
-            reqPos = FeedAdConfig.seatReqPositionForListIndex(pos);
-        }
+        final int reqPos = feedAdReqPosKey(pos, seat);
         View page = home.getCurrentFlipPageView();
         if (page != null) {
             repaintAdNativeOnVisiblePage(page, pos, reqPos);
+            bindAdsScreenCompanion(page, pos);
         }
+    }
+
+    /** Same reqPos key as {@code getView} ad seats (fixed seats ignore stale server req). */
+    private static int feedAdReqPosKey(int listIndex, @Nullable ModelClass.Datum seat) {
+        if (FeedAdConfig.isFixedAdPosition(listIndex)) {
+            return FeedAdConfig.seatReqPositionForListIndex(listIndex);
+        }
+        Integer seatReqPos = seat != null ? seat.getAd_req_position() : null;
+        if (seatReqPos == null || seatReqPos <= 0) {
+            if (seat != null) {
+                int next = seat.getNext_ad_req_position();
+                seatReqPos = next > 0 ? next : Math.max(1, listIndex + 1);
+            } else {
+                seatReqPos = Math.max(1, listIndex + 1);
+            }
+        }
+        return seatReqPos;
+    }
+
+    /** Force native rebind after invalidating placeholder tags (in-place, no notify). */
+    public boolean retryRepaintAdNativeOnVisiblePage(
+            @Nullable View adsScreenRoot, int listIndex, int reqPos) {
+        if (adsScreenRoot == null) {
+            return false;
+        }
+        FrameLayout fl = adsScreenRoot.findViewById(R.id.fl_adplaceholder);
+        if (fl != null) {
+            clearAdsScreenNativePlaceholder(fl);
+        }
+        return repaintAdNativeOnVisiblePage(adsScreenRoot, listIndex, reqPos);
     }
 
     /**
@@ -729,22 +758,30 @@ public class FlipperAdapter extends BaseAdapter implements YouTubePlayer.OnIniti
 
     @Nullable
     private NativeAd resolvePooledNativeForSeat(int reqPos, @Nullable String seatAdCode) {
-        if (HomePage.nativeGoogleAdList == null || HomePage.nativeGoogleAdList.isEmpty()) {
-            return null;
-        }
-        for (int i = 0; i < HomePage.nativeGoogleAdList.size(); i++) {
-            FlipGoogleNativeAds packed = HomePage.nativeGoogleAdList.get(i);
-            if (packed == null || packed.getAd() == null || packed.getReqPos() != reqPos) {
-                continue;
+        synchronized (HomePage.nativeGoogleAdListLock) {
+            if (HomePage.nativeGoogleAdList == null || HomePage.nativeGoogleAdList.isEmpty()) {
+                return null;
             }
-            if (!TextUtils.isEmpty(seatAdCode)
-                    && !TextUtils.isEmpty(packed.getAdCode())
-                    && !seatAdCode.equalsIgnoreCase(packed.getAdCode())) {
-                continue;
+            NativeAd codeMatched = null;
+            NativeAd reqPosOnly = null;
+            for (int i = 0; i < HomePage.nativeGoogleAdList.size(); i++) {
+                FlipGoogleNativeAds packed = HomePage.nativeGoogleAdList.get(i);
+                if (packed == null || packed.getAd() == null || packed.getReqPos() != reqPos) {
+                    continue;
+                }
+                if (reqPosOnly == null) {
+                    reqPosOnly = packed.getAd();
+                }
+                if (!TextUtils.isEmpty(seatAdCode)
+                        && !TextUtils.isEmpty(packed.getAdCode())
+                        && !seatAdCode.equalsIgnoreCase(packed.getAdCode())) {
+                    continue;
+                }
+                codeMatched = packed.getAd();
+                break;
             }
-            return packed.getAd();
+            return codeMatched != null ? codeMatched : reqPosOnly;
         }
-        return null;
     }
 
     private static int nativeAdIdentity(@NonNull NativeAd ad) {
@@ -786,6 +823,44 @@ public class FlipperAdapter extends BaseAdapter implements YouTubePlayer.OnIniti
         placeholder.setBackground(null);
     }
 
+    /** Add native card before removing the prior child to avoid a blank frame mid-flip. */
+    private static void mountNativeAdInPlaceholder(
+            @NonNull ViewGroup parent, @NonNull NativeAdView nativeAdView) {
+        configureNativeAdParentShell(parent);
+        parent.setBackground(null);
+        ViewGroup.LayoutParams lp;
+        if (parent instanceof FrameLayout) {
+            lp =
+                    new FrameLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT,
+                            Gravity.TOP | Gravity.CENTER_HORIZONTAL);
+        } else {
+            lp =
+                    new ViewGroup.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT);
+        }
+        View existing = parent.getChildCount() > 0 ? parent.getChildAt(0) : null;
+        if (existing == nativeAdView) {
+            parent.setVisibility(VISIBLE);
+            return;
+        }
+        if (existing != null) {
+            parent.addView(nativeAdView, lp);
+            parent.removeView(existing);
+            if (existing instanceof NativeAdView) {
+                try {
+                    ((NativeAdView) existing).setNativeAd(null);
+                } catch (Exception ignored) {
+                }
+            }
+        } else {
+            parent.addView(nativeAdView, lp);
+        }
+        parent.setVisibility(VISIBLE);
+    }
+
     private static void markAdsScreenNativePlaceholderPainted(
             @NonNull FrameLayout placeholder, @NonNull NativeAd ad, int feedIndex) {
         placeholder.setTag(R.id.tag_ad_painted_native_id, nativeAdIdentity(ad));
@@ -801,7 +876,6 @@ public class FlipperAdapter extends BaseAdapter implements YouTubePlayer.OnIniti
         if (adsScreenPlaceholderShowsNative(fl_adplaceholder, ad, listIndex)) {
             return true;
         }
-        clearAdsScreenNativePlaceholder(fl_adplaceholder);
         ModelClass.Datum seat = list.get(listIndex);
         String viewType =
                 seat.getAd_view_type() != null ? seat.getAd_view_type() : "";
@@ -828,6 +902,7 @@ public class FlipperAdapter extends BaseAdapter implements YouTubePlayer.OnIniti
                         && fl_adplaceholder.getChildCount() > 0;
         if (painted) {
             markAdsScreenNativePlaceholderPainted(fl_adplaceholder, ad, listIndex);
+            tryStartNativeAdVideoPlayback(ad);
         }
         return painted;
     }
@@ -2492,8 +2567,33 @@ public class FlipperAdapter extends BaseAdapter implements YouTubePlayer.OnIniti
         }
     }
 
+    @Nullable
+    private String resolveCueVideoUrl(int position) {
+        if (list == null || position < 0 || position >= list.size()) {
+            return null;
+        }
+        ModelClass.Datum datum = list.get(position);
+        if (datum == null) {
+            return null;
+        }
+        String url = datum.getVideoUrl();
+        if (TextUtils.isEmpty(url)) {
+            return null;
+        }
+        return url.trim();
+    }
+
     public String getitemurl(int position) {
-        return list.get(position).getThumbnail();
+        if (list == null || position < 0 || position >= list.size()) {
+            return "";
+        }
+        try {
+            ModelClass.Datum datum = list.get(position);
+            return datum != null && datum.getThumbnail() != null ? datum.getThumbnail() : "";
+        } catch (Exception e) {
+            e.printStackTrace();
+            return "";
+        }
     }
 
     @Override
@@ -2535,6 +2635,15 @@ public class FlipperAdapter extends BaseAdapter implements YouTubePlayer.OnIniti
     @SuppressLint("SetTextI18n")
     @Override
     public View getView(int position, View convertView, ViewGroup parent) {
+        if (list == null || position < 0 || position >= list.size()) {
+            if (convertView == null) {
+                convertView = new View(context);
+                convertView.setLayoutParams(new ViewGroup.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT));
+            }
+            return convertView;
+        }
         if (BuildConfig.DEBUG) {
             showLog("getView pos=" + position + " type=" + list.get(position).getPostType());
         }
@@ -2741,8 +2850,11 @@ public class FlipperAdapter extends BaseAdapter implements YouTubePlayer.OnIniti
 
                                 }
                             });
-                            for (int i = 0; i < list.get(position).getImages().size(); i++) {
-                                mCardAdapter.addCardItem(new CardItem("" + list.get(position).getImages().get(i), "" + "" + list.get(position).getImages().get(i), list.get(position).getShareLink(), "" + list.get(position).getTitle(), list.get(position).getPostId()));
+                            List<String> magazineImages = list.get(position).getImages();
+                            if (magazineImages != null) {
+                                for (int i = 0; i < magazineImages.size(); i++) {
+                                    mCardAdapter.addCardItem(new CardItem("" + magazineImages.get(i), "" + "" + magazineImages.get(i), list.get(position).getShareLink(), "" + list.get(position).getTitle(), list.get(position).getPostId()));
+                                }
                             }
                             mCardShadowTransformer = new ShadowTransformer(image_magazineHolder.magzine_viewPager_data, mCardAdapter);
                             mCardShadowTransformer.enableScaling(true);
@@ -2819,11 +2931,14 @@ public class FlipperAdapter extends BaseAdapter implements YouTubePlayer.OnIniti
                             } catch (Exception ignored) {
                             }
                         }
+                        int poolGoogleSize;
+                        synchronized (HomePage.nativeGoogleAdListLock) {
+                            poolGoogleSize = HomePage.nativeGoogleAdList == null
+                                    ? 0 : HomePage.nativeGoogleAdList.size();
+                        }
                         Log.d("AnyNewsFlipAd", "getView ad listIndex=" + position
                                 + " reqPos=" + seatReqPos
-                                + " poolGoogle="
-                                + (HomePage.nativeGoogleAdList == null
-                                        ? 0 : HomePage.nativeGoogleAdList.size()));
+                                + " poolGoogle=" + poolGoogleSize);
                         showLog("HomePage getAd_type::" + list.get(position).getAd_type());
                         if (list.get(position).getAd_type().equalsIgnoreCase("google")) {
                             convertView = inflater.inflate(R.layout.ads_screen, parent, false);
@@ -3017,13 +3132,17 @@ public class FlipperAdapter extends BaseAdapter implements YouTubePlayer.OnIniti
                             imageGallaryHolder.image_gallary_share.startAnimation(myAnim);
                         }
                         //imageGallaryHolder.indicator.initialize(config);
-                        for (int i = 0; i < list.get(position).getImages().size(); i++) {
-                            image_gallary.add(list.get(position).getImages().get(i));
-
+                        List<String> galleryImages = list.get(position).getImages();
+                        if (galleryImages != null) {
+                            for (int i = 0; i < galleryImages.size(); i++) {
+                                image_gallary.add(galleryImages.get(i));
+                            }
                         }
                         viewpager.setAdapter(new SamplePagerAdapter(context, image_gallary, 0, false));
                         // added to increase speed in view pager
-                        viewpager.setOffscreenPageLimit(list.get(position).getImages().size() - 1);
+                        int galleryPageLimit = galleryImages == null || galleryImages.isEmpty()
+                                ? 0 : galleryImages.size() - 1;
+                        viewpager.setOffscreenPageLimit(galleryPageLimit);
                         imageGallaryHolder.indicator.setViewPager(viewpager);
                         bindShareStripText(imageGallaryHolder.strip_text_name, list.get(position));
                         applyProdFlipStripFont(imageGallaryHolder.strip_text_name);
@@ -3358,6 +3477,12 @@ public class FlipperAdapter extends BaseAdapter implements YouTubePlayer.OnIniti
 
                         }
 
+                        List<ModelClass.SurveyOptions> surveyOptions =
+                                list.get(position).getSurveyOptions();
+                        if (surveyOptions == null || surveyOptions.size() < 2) {
+                            pollingViewHolder.relativeLayoutSurveyMain.setVisibility(View.GONE);
+                            break;
+                        }
 
                         if (list.get(position).getSelected_option() == 1) {
                             pollingViewHolder.neomorphFrameLayoutA.setVisibility(View.GONE);
@@ -3652,13 +3777,19 @@ public class FlipperAdapter extends BaseAdapter implements YouTubePlayer.OnIniti
                                     @Override
                                     public void onAdError(AdErrorEvent adErrorEvent) {
                                         Log.e("LOGTAG", "Ad Error: " + adErrorEvent.getError().getMessage());
-                                        String universalAdIds =
-                                                Arrays.toString(adsManager[0].getCurrentAd().getUniversalAdIds());
-                                        Log.i(
-                                                "LOGTAG",
-                                                "Discarding the current ad break with universal "
-                                                        + "ad Ids: "
-                                                        + universalAdIds);
+                                        if (adsManager[0] == null) {
+                                            return;
+                                        }
+                                        Ad currentAd = adsManager[0].getCurrentAd();
+                                        if (currentAd != null) {
+                                            String universalAdIds =
+                                                    Arrays.toString(currentAd.getUniversalAdIds());
+                                            Log.i(
+                                                    "LOGTAG",
+                                                    "Discarding the current ad break with universal "
+                                                            + "ad Ids: "
+                                                            + universalAdIds);
+                                        }
                                         adsManager[0].discardAdBreak();
                                     }
                                 });
@@ -3976,7 +4107,7 @@ public class FlipperAdapter extends BaseAdapter implements YouTubePlayer.OnIniti
 //
 //    }
     /**
-     * Ads screen (Way2): centered stack — advertise, native card, Recommended News; flip pill pinned bottom.
+     * Ads screen: vertically centered stack — advertise CTA, native card, Recommended News; flip pill bottom.
      * Flash headlines live only in Recommended (not duplicated in {@code ad_top_flash_slots}).
      * Rows stay outside {@code fl_adplaceholder} / NativeAdView (AdMob-safe).
      */
@@ -4100,6 +4231,51 @@ public class FlipperAdapter extends BaseAdapter implements YouTubePlayer.OnIniti
         }
     }
 
+    /** Flash headline strip at top of ad page — reserved when empty. */
+    private void bindAdsScreenTopFlashSlots(@Nullable View convertView) {
+        if (convertView == null) {
+            return;
+        }
+        LinearLayout top = convertView.findViewById(R.id.ad_top_flash_slots);
+        if (top == null) {
+            return;
+        }
+        top.removeAllViews();
+        String[] heads = DailyUpdatesConfigHelper.flashHeadlines(context);
+        boolean any = false;
+        if (heads != null) {
+            for (int i = 0; i < heads.length && i < 3; i++) {
+                String h = heads[i] != null ? heads[i].trim() : "";
+                if (TextUtils.isEmpty(h)) {
+                    continue;
+                }
+                TextView row = new TextView(context);
+                row.setText(h);
+                row.setTextColor(0xFFE8E8E8);
+                row.setTextSize(13f);
+                row.setTypeface(row.getTypeface(), Typeface.BOLD);
+                row.setMaxLines(2);
+                row.setEllipsize(TextUtils.TruncateAt.END);
+                LinearLayout.LayoutParams lp =
+                        new LinearLayout.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                ViewGroup.LayoutParams.WRAP_CONTENT);
+                if (i > 0) {
+                    lp.topMargin =
+                            (int) (6 * context.getResources().getDisplayMetrics().density);
+                }
+                row.setLayoutParams(lp);
+                top.addView(row);
+                any = true;
+            }
+        }
+        top.setVisibility(VISIBLE);
+        if (!any) {
+            top.setMinimumHeight(
+                    (int) (56 * context.getResources().getDisplayMetrics().density));
+        }
+    }
+
     /** Hide native slot + Recommended News chrome (Special tab belt-and-suspenders). */
     private static void hideAdsScreenChrome(@Nullable View convertView) {
         if (convertView == null) {
@@ -4134,52 +4310,6 @@ public class FlipperAdapter extends BaseAdapter implements YouTubePlayer.OnIniti
                 topFlash.setVisibility(GONE);
             }
         } catch (Exception ignored) {
-        }
-    }
-
-    /** Flash headline strip at top of ad page — reserved when empty. */
-    private void bindAdsScreenTopFlashSlots(@Nullable View convertView) {
-        if (convertView == null) {
-            return;
-        }
-        LinearLayout top = convertView.findViewById(R.id.ad_top_flash_slots);
-        if (top == null) {
-            return;
-        }
-        top.removeAllViews();
-        String[] heads = DailyUpdatesConfigHelper.flashHeadlines(context);
-        boolean any = false;
-        if (heads != null) {
-            LayoutInflater inf = LayoutInflater.from(context);
-            for (int i = 0; i < heads.length && i < 3; i++) {
-                String h = heads[i] != null ? heads[i].trim() : "";
-                if (TextUtils.isEmpty(h)) {
-                    continue;
-                }
-                TextView row = new TextView(context);
-                row.setText(h);
-                row.setTextColor(0xFFE8E8E8);
-                row.setTextSize(13f);
-                row.setTypeface(row.getTypeface(), Typeface.BOLD);
-                row.setMaxLines(2);
-                row.setEllipsize(TextUtils.TruncateAt.END);
-                LinearLayout.LayoutParams lp =
-                        new LinearLayout.LayoutParams(
-                                ViewGroup.LayoutParams.MATCH_PARENT,
-                                ViewGroup.LayoutParams.WRAP_CONTENT);
-                if (i > 0) {
-                    lp.topMargin =
-                            (int) (6 * context.getResources().getDisplayMetrics().density);
-                }
-                row.setLayoutParams(lp);
-                top.addView(row);
-                any = true;
-            }
-        }
-        top.setVisibility(VISIBLE);
-        if (!any) {
-            top.setMinimumHeight(
-                    (int) (56 * context.getResources().getDisplayMetrics().density));
         }
     }
 
@@ -4645,6 +4775,77 @@ public class FlipperAdapter extends BaseAdapter implements YouTubePlayer.OnIniti
         return images != null && !images.isEmpty();
     }
 
+    /** True when {@link NativeAd#getMediaContent()} can render video or a main image. */
+    private static boolean nativeCreativeHasPlayableMedia(@Nullable NativeAd ad) {
+        if (ad == null) {
+            return false;
+        }
+        if (ad.getMediaContent() == null) {
+            return false;
+        }
+        return ad.getMediaContent().hasVideoContent() || ad.getMediaContent().getMainImage() != null;
+    }
+
+    private static void configureNativeAdViewShell(@NonNull NativeAdView nativeAdView) {
+        nativeAdView.setClipToOutline(false);
+        nativeAdView.setClipChildren(false);
+        nativeAdView.setClipToPadding(false);
+        nativeAdView.setLayerType(View.LAYER_TYPE_NONE, null);
+        nativeAdView.setScrollBarSize(0);
+    }
+
+    private static void configureNativeAdParentShell(@Nullable ViewGroup parent) {
+        if (parent == null) {
+            return;
+        }
+        parent.setClipChildren(false);
+        parent.setClipToPadding(false);
+        parent.setClickable(false);
+        parent.setFocusable(false);
+    }
+
+    private static void configureFeedMediaView(@Nullable MediaView mediaView) {
+        if (mediaView == null) {
+            return;
+        }
+        mediaView.setImageScaleType(ImageView.ScaleType.CENTER_CROP);
+        mediaView.setClipChildren(false);
+        mediaView.setClipToPadding(false);
+        mediaView.setClipToOutline(false);
+        mediaView.setLayerType(View.LAYER_TYPE_NONE, null);
+        mediaView.setScrollBarSize(0);
+    }
+
+    private static void applyNativeHeroSlotVisibility(
+            @Nullable NativeAd ad, @Nullable View heroSlot, @Nullable MediaView mediaView) {
+        if (heroSlot == null) {
+            return;
+        }
+        final boolean showHero = nativeCreativeHasPlayableMedia(ad);
+        heroSlot.setVisibility(showHero ? VISIBLE : GONE);
+        if (mediaView != null) {
+            mediaView.setVisibility(showHero ? VISIBLE : GONE);
+        }
+    }
+
+    private static void bindNativeHeadlineView(
+            @NonNull NativeAdView nativeAdView,
+            @Nullable TextView headlineView,
+            @Nullable NativeAd nativeAd) {
+        if (headlineView == null || nativeAd == null) {
+            return;
+        }
+        String headline = nativeAd.getHeadline();
+        if (TextUtils.isEmpty(headline)) {
+            headlineView.setText("");
+            headlineView.setVisibility(GONE);
+            return;
+        }
+        headlineView.setText(headline);
+        headlineView.setVisibility(VISIBLE);
+        nativeAdView.setHeadlineView(headlineView);
+    }
+
     private static void bindNativeBodyText(
             @NonNull NativeAdView nativeAdView,
             @Nullable TextView bodyView,
@@ -4702,46 +4903,47 @@ public class FlipperAdapter extends BaseAdapter implements YouTubePlayer.OnIniti
     }
 
     private void displayGoogleFullNativeAd(ViewGroup parent, NativeAd ad,View myView,View convertView) {
-        {
-            // Inflate a layout and add it to the parent ViewGroup.
-            if(ad!=null){
-                showLog("AD #2");
-                NativeAdView adView = (NativeAdView) myView;
-                showLog("AD #3");
-                MediaView mediaView = (MediaView) adView.findViewById(R.id.ad_media);
+        if (ad == null) {
+            return;
+        }
+        try {
+            NativeAdView adView = (NativeAdView) myView;
+            MediaView mediaView = (MediaView) adView.findViewById(R.id.ad_media);
+            if (mediaView != null) {
                 adView.setMediaView(mediaView);
-                showLog("AD #4");
-
-                final ImageView iv_ad_view_blur = adView.findViewById(R.id.iv_ad_view_blur);
+                mediaView.setImageScaleType(ImageView.ScaleType.CENTER_CROP);
+            }
+            final ImageView iv_ad_view_blur = adView.findViewById(R.id.iv_ad_view_blur);
+            if (iv_ad_view_blur != null) {
                 final int slotFallback = parent.getHeight() > 0 ? parent.getHeight() : screenHeight;
                 iv_ad_view_blur.getLayoutParams().height = slotFallback;
-                showLog("AD #8");
-                List<NativeAd.Image> images = ad.getImages();
-                if (images.size() > 0) {
-                    Picasso picasso = new Picasso.Builder(context)
-                            .memoryCache(new LruCache(24000))
-                            .build();
-                    picasso.get()
-                            .load(images.get(0).getUri())
-                            .transform(new BlurTransformation(context, 150, 1))
-                            .into(iv_ad_view_blur);
-                }
-                showLog("AD #9");
-                adView.setNativeAd(ad);
-                parent.removeAllViews();
-                // Place the AdView into the parent.[;
-                parent.setBackgroundColor(0xFFFFFFFF);
-                parent.setVisibility(VISIBLE);
-                parent.addView(adView);
-                parent.post(() -> {
-                    int slotH = parent.getHeight();
-                    if (slotH > 0) {
-                        iv_ad_view_blur.getLayoutParams().height = slotH;
-                        iv_ad_view_blur.requestLayout();
-                    }
-                });
-                showLog("AD #10");
             }
+            List<NativeAd.Image> images = ad.getImages();
+            if (images != null && images.size() > 0 && iv_ad_view_blur != null) {
+                Picasso picasso =
+                        new Picasso.Builder(context).memoryCache(new LruCache(24000)).build();
+                picasso.get()
+                        .load(images.get(0).getUri())
+                        .transform(new BlurTransformation(context, 150, 1))
+                        .into(iv_ad_view_blur);
+            }
+            adView.setNativeAd(ad);
+            parent.removeAllViews();
+            parent.setBackgroundColor(0xFFFFFFFF);
+            parent.setVisibility(VISIBLE);
+            parent.addView(adView);
+            if (iv_ad_view_blur != null) {
+                parent.post(
+                        () -> {
+                            int slotH = parent.getHeight();
+                            if (slotH > 0) {
+                                iv_ad_view_blur.getLayoutParams().height = slotH;
+                                iv_ad_view_blur.requestLayout();
+                            }
+                        });
+            }
+            tryStartNativeAdVideoPlayback(ad);
+        } catch (Exception ignored) {
         }
     }
     private boolean adHasOnlyStore(NativeAd nativeAd) {
@@ -4865,11 +5067,11 @@ public class FlipperAdapter extends BaseAdapter implements YouTubePlayer.OnIniti
                 if (nativeAdView == null) {
                     return;
                 }
+                configureNativeAdViewShell(nativeAdView);
+                configureNativeAdParentShell(parent);
 
                 mediaView = myView.findViewById(R.id.media_view);
-                if (mediaView != null) {
-                    mediaView.setImageScaleType(ImageView.ScaleType.CENTER_CROP);
-                }
+                configureFeedMediaView(mediaView);
 
                 iv_ad_view_blur = myView.findViewById(R.id.iv_ad_view_blur);
                 primaryView = myView.findViewById(R.id.primary);
@@ -4879,17 +5081,19 @@ public class FlipperAdapter extends BaseAdapter implements YouTubePlayer.OnIniti
                 callToActionView = myView.findViewById(R.id.cta);
                 iconView = myView.findViewById(R.id.icon);
 
-                nativeAdView.setCallToActionView(callToActionView);
-                nativeAdView.setHeadlineView(primaryView);
-                nativeAdView.setMediaView(mediaView);
+                if (callToActionView != null) {
+                    nativeAdView.setCallToActionView(callToActionView);
+                }
+                if (mediaView != null) {
+                    nativeAdView.setMediaView(mediaView);
+                }
                 TextView adBadgeView = myView.findViewById(R.id.ad_notification_view);
                 if (adBadgeView != null) {
                     adBadgeView.setVisibility(VISIBLE);
                 }
+                bindNativeHeadlineView(nativeAdView, primaryView, nativeAd);
                 registerNativeSecondaryView(nativeAdView, nativeAd, secondaryView);
                 String secondaryText = nativeAdSecondaryLine(nativeAd);
-                primaryView.setText(nativeAd.getHeadline() != null ? nativeAd.getHeadline() : "");
-                primaryView.setVisibility(VISIBLE);
                 bindNativeStarRating(nativeAdView, nativeAd, ratingBar, secondaryView);
                 if (ratingBar == null || ratingBar.getVisibility() != VISIBLE) {
                     if (!TextUtils.isEmpty(secondaryText)) {
@@ -4919,24 +5123,11 @@ public class FlipperAdapter extends BaseAdapter implements YouTubePlayer.OnIniti
                 }
                 nativeAdView.setNativeAd(nativeAd);
                 refreshNativeIconVisibility(nativeAd, iconView);
-                if (primaryView != null && TextUtils.isEmpty(primaryView.getText())) {
-                    String h = nativeAd.getHeadline();
-                    if (!TextUtils.isEmpty(h)) {
-                        primaryView.setText(h);
-                        primaryView.setVisibility(VISIBLE);
-                    }
-                }
+                bindNativeHeadlineView(nativeAdView, primaryView, nativeAd);
 
-                    parent.removeAllViews();
-                    parent.setBackground(null);
-                    parent.setVisibility(VISIBLE);
-                    parent.addView(
-                            nativeAdView,
-                            new FrameLayout.LayoutParams(
-                                    ViewGroup.LayoutParams.MATCH_PARENT,
-                                    ViewGroup.LayoutParams.WRAP_CONTENT,
-                                    Gravity.TOP | Gravity.CENTER_HORIZONTAL));
+                    mountNativeAdInPlaceholder(parent, nativeAdView);
                     ensureNativeCtaVisible(nativeAdView, nativeAd);
+                    tryStartNativeAdVideoPlayback(nativeAd);
                     showLog("AD #10");
 
 
@@ -4951,10 +5142,14 @@ public class FlipperAdapter extends BaseAdapter implements YouTubePlayer.OnIniti
             if(ad!=null){
                 showLog("AD #2");
                 NativeAdView adView = (NativeAdView) myView;
+                configureNativeAdViewShell(adView);
+                configureNativeAdParentShell(parent);
                 showLog("AD #3");
                 MediaView mediaView = (MediaView) adView.findViewById(R.id.ad_media);
-                adView.setMediaView(mediaView);
-                mediaView.setImageScaleType(ImageView.ScaleType.CENTER_CROP);
+                configureFeedMediaView(mediaView);
+                if (mediaView != null) {
+                    adView.setMediaView(mediaView);
+                }
                 showLog("AD #4");
 
                 final ImageView iv_ad_view_blur = adView.findViewById(R.id.iv_ad_view_blur);
@@ -4966,18 +5161,18 @@ public class FlipperAdapter extends BaseAdapter implements YouTubePlayer.OnIniti
                 ImageView iconView = adView.findViewById(R.id.adImage_log);
                 RatingBar ratingBar = adView.findViewById(R.id.ratingBar_google);
                 View rlBtm = adView.findViewById(R.id.rl_btm);
+                View ctaView = adView.findViewById(R.id.button_googlead);
 
                 if (adBadge != null) {
                     adBadge.setVisibility(VISIBLE);
                 }
-                adView.setHeadlineView(headlineView);
-                adView.setBodyView(bodyView);
-                adView.setCallToActionView(adView.findViewById(R.id.button_googlead));
+                bindNativeHeadlineView(adView, headlineView, ad);
+                bindNativeBodyText(adView, bodyView, ad);
+                if (ctaView != null) {
+                    adView.setCallToActionView(ctaView);
+                }
                 registerNativeSecondaryView(adView, ad, storeLine);
                 String secondaryText = nativeAdSecondaryLine(ad);
-                headlineView.setText(ad.getHeadline() != null ? ad.getHeadline() : "");
-                headlineView.setVisibility(VISIBLE);
-                bindNativeBodyText(adView, bodyView, ad);
                 bindNativeStarRating(adView, ad, ratingBar, storeLine);
                 if (ratingBar == null || ratingBar.getVisibility() != VISIBLE) {
                     if (!TextUtils.isEmpty(secondaryText)) {
@@ -5008,23 +5203,10 @@ public class FlipperAdapter extends BaseAdapter implements YouTubePlayer.OnIniti
                 showLog("AD #9");
                 adView.setNativeAd(ad);
                 refreshNativeIconVisibility(ad, iconView);
-                if (headlineView != null && TextUtils.isEmpty(headlineView.getText())) {
-                    String h = ad.getHeadline();
-                    if (!TextUtils.isEmpty(h)) {
-                        headlineView.setText(h);
-                        headlineView.setVisibility(VISIBLE);
-                    }
-                }
-                parent.removeAllViews();
-                parent.setBackground(null);
-                parent.setVisibility(VISIBLE);
-                parent.addView(
-                        adView,
-                        new FrameLayout.LayoutParams(
-                                ViewGroup.LayoutParams.MATCH_PARENT,
-                                ViewGroup.LayoutParams.WRAP_CONTENT,
-                                Gravity.TOP | Gravity.CENTER_HORIZONTAL));
+                bindNativeHeadlineView(adView, headlineView, ad);
+                mountNativeAdInPlaceholder(parent, adView);
                 ensureNativeCtaVisible(adView, ad);
+                tryStartNativeAdVideoPlayback(ad);
                 showLog("AD #10");
             }
 
@@ -5277,12 +5459,19 @@ public class FlipperAdapter extends BaseAdapter implements YouTubePlayer.OnIniti
         imageViewYoutubePlayVideo.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View view) {
+                final String cueVideoUrl = resolveCueVideoUrl(position);
+                if (TextUtils.isEmpty(cueVideoUrl) || !isValidContextForGlide(context)) {
+                    return;
+                }
                 fullVideoNewYoutubeViewHolder.side_menu = finalConvertViewFull.findViewById(R.id.video_side_menu);
                 fullVideoNewYoutubeViewHolder.side_menu.setVisibility(View.INVISIBLE);
                 if (true) {
                     new Handler(Looper.getMainLooper()).postDelayed(new Runnable() {
                         @Override
                         public void run() {
+                            if (!isValidContextForGlide(context)) {
+                                return;
+                            }
                             imageViewYoutubePlayVideo.setVisibility(GONE);
                             newFullImageView1.setVisibility(GONE);
                             isFullYoutubeVideoIsInitialized=true;
@@ -5291,6 +5480,9 @@ public class FlipperAdapter extends BaseAdapter implements YouTubePlayer.OnIniti
                             YouTubePlayerListener listener = new com.pierfrancescosoffritti.androidyoutubeplayer.core.player.listeners.AbstractYouTubePlayerListener() {
                                 @Override
                                 public void onReady(@NonNull com.pierfrancescosoffritti.androidyoutubeplayer.core.player.YouTubePlayer youTubePlayer) {
+                                    if (TextUtils.isEmpty(cueVideoUrl) || !isValidContextForGlide(context)) {
+                                        return;
+                                    }
                                     fullVideocustomPlayerUiController = new CustomPlayerUiController(context, v, youTubePlayer, youTubePlayerView, layoutHeight, false,new CustomPlayerUiController.ShowFullScreenVideo() {
                                         @Override
                                         public void showFullScreenVideo(boolean b) {
@@ -5331,7 +5523,7 @@ public class FlipperAdapter extends BaseAdapter implements YouTubePlayer.OnIniti
                                     youTubePlayerViewHalf = youTubePlayer;
                                     YouTubePlayerUtils.loadOrCueVideo(
                                             youTubePlayer, lifecycle,
-                                            list.get(position).getVideoUrl(), 0f
+                                            cueVideoUrl, 0f
                                     );
 
                                 }
@@ -6847,6 +7039,12 @@ public class FlipperAdapter extends BaseAdapter implements YouTubePlayer.OnIniti
         });
 
         if(list.get(position).isIs_gallery()){
+            List<String> halfGalleryImages = list.get(position).getImages();
+            if (halfGalleryImages == null || halfGalleryImages.isEmpty()) {
+                halfImageActivity.galleryImageLayout.setVisibility(GONE);
+                halfImageActivity.new_half_image.setVisibility(VISIBLE);
+                new_half_image.setVisibility(VISIBLE);
+            } else {
             halfImageActivity.galleryImageLayout.setVisibility(VISIBLE);
             halfImageActivity.new_half_image.setVisibility(GONE);
             new_half_image.setVisibility(GONE);
@@ -6855,7 +7053,7 @@ public class FlipperAdapter extends BaseAdapter implements YouTubePlayer.OnIniti
             // half gallery images
             halfImageGallery=new ArrayList<>();
             ArrayList<String> listSample=new ArrayList<>();
-            listSample.addAll(list.get(position).getImages());
+            listSample.addAll(halfGalleryImages);
 
             // for (int i = 0; i < list.get(position).getImages().size(); i++) {
             for (int i = 0; i < listSample.size(); i++) {
@@ -6869,6 +7067,7 @@ public class FlipperAdapter extends BaseAdapter implements YouTubePlayer.OnIniti
             halfImageActivity.viewPager.setOffscreenPageLimit(listSample.size() - 1);
             indicator.setViewPager(halfImageActivity.viewPager);
             halfImageActivity.ll_footer_layout.setVisibility(VISIBLE);
+            }
 
         }else{
             halfImageActivity.galleryImageLayout.setVisibility(GONE);
@@ -7813,10 +8012,17 @@ public class FlipperAdapter extends BaseAdapter implements YouTubePlayer.OnIniti
         if (imageViewYoutubePlayVideo != null && halfyoutubecontainer != null) {
             imageViewYoutubePlayVideo.setOnClickListener(
                     view -> {
+                        final String cueVideoUrl = resolveCueVideoUrl(position);
+                        if (TextUtils.isEmpty(cueVideoUrl) || !isValidContextForGlide(context)) {
+                            return;
+                        }
                         showLog("youTubePlayerView::onClick");
                         new Handler(Looper.getMainLooper())
                                 .postDelayed(
                                         () -> {
+                                            if (!isValidContextForGlide(context)) {
+                                                return;
+                                            }
                                             YouTubePlayerView youTubePlayerView =
                                                     new YouTubePlayerView(context);
                                             youTubePlayerView.setEnableAutomaticInitialization(false);
@@ -7848,6 +8054,10 @@ public class FlipperAdapter extends BaseAdapter implements YouTubePlayer.OnIniti
                                                                         com.pierfrancescosoffritti.androidyoutubeplayer.core.player
                                                                                 .YouTubePlayer
                                                                                 youTubePlayer) {
+                                                            if (TextUtils.isEmpty(cueVideoUrl)
+                                                                    || !isValidContextForGlide(context)) {
+                                                                return;
+                                                            }
                                                             layoutParentTitle.setVisibility(VISIBLE);
                                                             layoutParentReportDetails.setVisibility(VISIBLE);
                                                             layoutParentMiddle.setVisibility(VISIBLE);
@@ -7930,7 +8140,7 @@ public class FlipperAdapter extends BaseAdapter implements YouTubePlayer.OnIniti
                                                             YouTubePlayerUtils.loadOrCueVideo(
                                                                     youTubePlayer,
                                                                     lifecycle,
-                                                                    list.get(position).getVideoUrl(),
+                                                                    cueVideoUrl,
                                                                     0f);
                                                             isYoutubeVideoIsInitialized = true;
                                                         }
@@ -9868,6 +10078,45 @@ public class FlipperAdapter extends BaseAdapter implements YouTubePlayer.OnIniti
         }
     }
 
+    /** Start muted autoplay when the creative includes video (MediaView bind alone is not enough on some OEMs). */
+    private static void tryStartNativeAdVideoPlayback(@Nullable NativeAd ad) {
+        if (ad == null || ad.getMediaContent() == null) {
+            return;
+        }
+        if (!ad.getMediaContent().hasVideoContent()) {
+            return;
+        }
+        try {
+            VideoController vc = ad.getMediaContent().getVideoController();
+            if (vc == null) {
+                return;
+            }
+            vc.mute(true);
+            vc.play();
+        } catch (Exception ignored) {
+        }
+    }
+
+    private boolean isGoogleAdSeatAt(int listIndex) {
+        if (list == null || listIndex < 0 || listIndex >= list.size()) {
+            return false;
+        }
+        ModelClass.Datum seat = list.get(listIndex);
+        return seat != null
+                && seat.getPostType() != null
+                && seat.getPostType().equalsIgnoreCase("ad")
+                && seat.getAd_type() != null
+                && seat.getAd_type().equalsIgnoreCase("google");
+    }
+
+    /** When the user lands on a google ad seat, nudge video playback after flip settle. */
+    public void resumeNativeAdVideoOnVisibleSeat(int listIndex) {
+        if (!isGoogleAdSeatAt(listIndex) || nativeAd == null) {
+            return;
+        }
+        tryStartNativeAdVideoPlayback(nativeAd);
+    }
+
     /**
      * Soft leave-ad hook (fat had empty gesture + settle destroy). Lean: mute native
      * + tear down VAST so audio cannot continue after flip-away.
@@ -9888,8 +10137,20 @@ public class FlipperAdapter extends BaseAdapter implements YouTubePlayer.OnIniti
             ArticleTtsHelper.stopIfNotCurrent(postId);
         } catch (Exception ignored) {
         }
-        muteActiveNativeAdAudio();
+        if (isGoogleAdSeatAt(currentPage)) {
+            resumeNativeAdVideoOnVisibleSeat(currentPage);
+        } else if (!FlipAdWorkGate.shouldDeferAdWork()) {
+            muteActiveNativeAdAudio();
+        }
         destroyActiveVastSession();
+    }
+
+    /** After flip settle when the visible page is not an ad seat — stops ad audio leaks. */
+    public void muteNativeAdIfOffSeat(int settledPage) {
+        if (isGoogleAdSeatAt(settledPage)) {
+            return;
+        }
+        muteActiveNativeAdAudio();
     }
 
     private void destroyActiveVastSession() {

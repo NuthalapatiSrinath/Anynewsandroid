@@ -359,7 +359,7 @@ public final class ArticleTtsHelper {
         TextToSpeech.OnInitListener listener =
                 status -> {
                     ttsInitializing = false;
-                    ttsReady = status == TextToSpeech.SUCCESS;
+                    ttsReady = status == TextToSpeech.SUCCESS && tts != null;
                     List<Runnable> queued = new ArrayList<>(pendingReady);
                     pendingReady.clear();
                     if (!ttsReady) {
@@ -393,6 +393,10 @@ public final class ArticleTtsHelper {
                         if (userSpeak) {
                             promptMissingEngine(app);
                         }
+                        return;
+                    }
+                    if (tts == null) {
+                        ttsReady = false;
                         return;
                     }
                     tts.setOnUtteranceProgressListener(

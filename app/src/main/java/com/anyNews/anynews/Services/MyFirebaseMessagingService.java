@@ -49,6 +49,7 @@ import com.anyNews.anynews.Pojo.EncritonRequestData;
 import com.anyNews.anynews.Pojo.StartingAppRequest;
 import com.anyNews.anynews.R;
 import com.anyNews.anynews.Utils.Constants;
+import com.anyNews.anynews.Utils.FcmSyncHelper;
 import com.anyNews.anynews.Utils.ForceLogoutHelper;
 import com.anyNews.anynews.Utils.Logone;
 import com.anyNews.anynews.Utils.SharedPrefsData;
@@ -69,7 +70,10 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -204,11 +208,12 @@ public class MyFirebaseMessagingService extends FirebaseMessagingService {
     @Override
     public void onNewToken(@NonNull String s) {
         super.onNewToken(s);
-        SharedPrefsData.putString(getApplicationContext(), Constants.FCM_TOKEN, s, Constants.PREF_NAME);
-        int draftId = SharedPrefsData.getInt(getApplicationContext(), Constants.DraftID, Constants.PREF_NAME);
-        if (draftId != 0) {
-            sendFcmTokenToServer(s);
+        if (!FcmSyncHelper.isValidFcmToken(s)) {
+            Logone.w("FCM", "onNewToken ignored — not a registerable token");
+            return;
         }
+        SharedPrefsData.putString(getApplicationContext(), Constants.FCM_TOKEN, s, Constants.PREF_NAME);
+        FcmSyncHelper.syncFcmIfNeeded(getApplicationContext());
     }
 
     private void sendFcmTokenToServer(String token) {
@@ -904,6 +909,25 @@ public class MyFirebaseMessagingService extends FirebaseMessagingService {
     private static final String PUSH_GROUP_KEY = "com.anyNews.anynews.Services.WORK_EMAIL";
 
     /**
+     * Tray ids the user opened or we explicitly cancelled — blocks async image hydrate
+     * from re-posting the same notification after tap.
+     */
+    private static final Set<Integer> DISMISSED_PUSH_NOTIFICATION_IDS =
+            Collections.newSetFromMap(new ConcurrentHashMap<Integer, Boolean>());
+
+    private static void markPushNotificationDismissed(int notificationId) {
+        if (notificationId == 0) {
+            return;
+        }
+        DISMISSED_PUSH_NOTIFICATION_IDS.add(notificationId);
+    }
+
+    private boolean isPushNotificationDismissed(String postId, @Nullable String diversifier) {
+        int id = safeNotificationId(postId, diversifier);
+        return id != 0 && DISMISSED_PUSH_NOTIFICATION_IDS.contains(id);
+    }
+
+    /**
      * Remove the tray row for this tap. {@code setAutoCancel(true)} does not fire
      * when custom RemoteViews handle the click via {@code setOnClickPendingIntent}.
      * Cancels only this id so other stacked pushes stay.
@@ -916,6 +940,7 @@ public class MyFirebaseMessagingService extends FirebaseMessagingService {
         if (id == 0) {
             return;
         }
+        markPushNotificationDismissed(id);
         try {
             NotificationManager nm = (NotificationManager) context.getApplicationContext()
                     .getSystemService(Context.NOTIFICATION_SERVICE);
@@ -1223,7 +1248,7 @@ public class MyFirebaseMessagingService extends FirebaseMessagingService {
     }
 
     private static boolean shouldLoadArticleImage(PushAppearance appearance, String imageUrl) {
-        if (appearance == null || !appearance.showArticleImage) {
+        if (appearance == null || !appearance.showArticleImage || appearance.includeLogo) {
             return false;
         }
         if (STYLE_TEXT_ONLY.equals(appearance.styleMode)) {
@@ -1459,6 +1484,7 @@ public class MyFirebaseMessagingService extends FirebaseMessagingService {
         rememberDisplayedPush(getApplicationContext(), post_id, title);
 
         boolean showImage = appearance.showArticleImage
+                && !appearance.includeLogo
                 && !STYLE_TEXT_ONLY.equals(appearance.styleMode)
                 && articleImage != null;
 
@@ -1781,6 +1807,9 @@ public class MyFirebaseMessagingService extends FirebaseMessagingService {
             }
             // Re-present only when we actually fetched something to show.
             if (result.article == null && result.logo == null) {
+                return;
+            }
+            if (isPushNotificationDismissed(postId, objectJson)) {
                 return;
             }
             presentNewsNotification(

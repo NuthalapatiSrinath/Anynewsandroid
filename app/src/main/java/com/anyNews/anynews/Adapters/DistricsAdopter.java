@@ -31,6 +31,7 @@ import com.anyNews.anynews.Utils.Allsharedpreference;
 import com.anyNews.anynews.Utils.AppLanguagesFonts;
 import com.anyNews.anynews.Utils.Constants;
 import com.anyNews.anynews.Utils.DistrictLabelHelper;
+import com.anyNews.anynews.Utils.FcmSyncHelper;
 import com.anyNews.anynews.Utils.FontSettingsHelper;
 import com.anyNews.anynews.Utils.LanguageFeedInvalidator;
 import com.anyNews.anynews.Utils.SharedPrefsData;
@@ -190,6 +191,7 @@ public class DistricsAdopter extends RecyclerView.Adapter<DistricsAdopter.ViewHo
                 Gson gsonObj = new Gson();
                 UpdateStateResponse languageModel = gsonObj.fromJson(encrpt_data, UpdateStateResponse.class);
                     if (languageModel != null && languageModel.getSuccess()) {
+                    FcmSyncHelper.syncFcmIfNeeded(context.getApplicationContext());
 
                     DistrictLabelHelper.saveSelected(context, id, distric_name);
                     SharedPrefsData.putString(context, Constants.MOVE_NEXT_SCREEN, "main", Constants.PREF_NAME);

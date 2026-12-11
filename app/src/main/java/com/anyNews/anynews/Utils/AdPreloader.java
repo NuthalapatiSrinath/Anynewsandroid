@@ -14,6 +14,7 @@ import com.google.android.gms.ads.AdListener;
 import com.google.android.gms.ads.AdLoader;
 import com.google.android.gms.ads.AdRequest;
 import com.google.android.gms.ads.LoadAdError;
+import com.google.android.gms.ads.VideoOptions;
 import com.google.android.gms.ads.nativead.NativeAd;
 import com.google.android.gms.ads.nativead.NativeAdOptions;
 
@@ -308,6 +309,10 @@ public final class AdPreloader {
                         })
                         .withNativeAdOptions(new NativeAdOptions.Builder()
                                 .setAdChoicesPlacement(NativeAdOptions.ADCHOICES_TOP_RIGHT)
+                                .setMediaAspectRatio(
+                                        NativeAdOptions.NATIVE_MEDIA_ASPECT_RATIO_ANY)
+                                .setVideoOptions(
+                                        new VideoOptions.Builder().setStartMuted(true).build())
                                 .build())
                         .build();
                 adLoader.loadAd(new AdRequest.Builder().build());

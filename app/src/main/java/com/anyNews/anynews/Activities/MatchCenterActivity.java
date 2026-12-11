@@ -2410,10 +2410,13 @@ public class MatchCenterActivity extends AppCompatActivity {
 
     private void refresh() {
         if (!scorePageVisible || isFinishing()) return;
+        if (!com.anyNews.anynews.Utils.DailyUpdatesConfigHelper.isCricketEnabled(this)
+                || !com.anyNews.anynews.Utils.DailyUpdatesConfigHelper.isCricketMatchOn(this)) {
+            return;
+        }
         if (R2CricketHelper.isEnabled()) {
             R2CricketHelper.fetchActiveMatchAsync((json, failure) -> runOnUiThread(() -> {
                 if (!scorePageVisible || isFinishing() || json == null) return;
-                R2CricketHelper.saveCricketMatchOnFromEdge(MatchCenterActivity.this, json);
                 ActiveMatch fresh = R2CricketHelper.parseActiveMatch(json);
                 if (fresh == null || TextUtils.isEmpty(fresh.getMatch_id())) return;
                 match = fresh;

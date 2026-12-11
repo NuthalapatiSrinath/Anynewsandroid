@@ -107,6 +107,7 @@ import androidx.core.app.NotificationManagerCompat;
 import androidx.core.content.ContextCompat;
 import androidx.core.content.FileProvider;
 import androidx.core.widget.ImageViewCompat;
+import androidx.lifecycle.Lifecycle;
 import androidx.localbroadcastmanager.content.LocalBroadcastManager;
 import androidx.percentlayout.widget.PercentRelativeLayout;
 import androidx.transition.Transition;
@@ -148,6 +149,7 @@ import com.anyNews.anynews.Utils.CommonMethods;
 import com.anyNews.anynews.Utils.Constants;
 import com.anyNews.anynews.Utils.DailyUpdatesConfigHelper;
 import com.anyNews.anynews.Utils.DistrictLabelHelper;
+import com.anyNews.anynews.Utils.FcmSyncHelper;
 import com.anyNews.anynews.Utils.FeedAdConfig;
 import com.anyNews.anynews.Utils.LocalUpdatesConfigHelper;
 import com.anyNews.anynews.Utils.TtdConfigHelper;
@@ -208,6 +210,7 @@ import com.google.android.gms.ads.ResponseInfo;
 import com.google.android.gms.ads.interstitial.InterstitialAd;
 import com.google.android.gms.ads.interstitial.InterstitialAdLoadCallback;
 import com.google.android.gms.ads.nativead.NativeAd;
+import com.google.android.gms.ads.VideoOptions;
 import com.google.android.gms.ads.nativead.NativeAdOptions;
 
 import java.lang.reflect.Field;
@@ -872,6 +875,7 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
     float percent = 0.5f;
     private boolean fullscreen=false;
     static  public List<FlipGoogleNativeAds> nativeGoogleAdList =new ArrayList<>();
+    public static final Object nativeGoogleAdListLock = new Object();
     static  public List<FlipGoogleNativeAds> nativeFBAdList =new ArrayList<>();
     static  public List<Integer> nativeGoogleAdArray =new ArrayList<>();
     static  public List<Integer> nativeFBAdArray =new ArrayList<>();
@@ -927,6 +931,8 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
     private boolean notificationRepromptHandledThisProcess = false;
     /** Process-once for post-install/update permission (independent of admin wave). */
     private boolean installNotificationPermHandledThisProcess = false;
+    /** Avoid stacking install notification delayed runnables on rapid onResume. */
+    private boolean installNotifPermDelayPosted = false;
     /**
      * Ask-on-open: once per resume so mid-session Settings disable still re-prompts on return,
      * without re-firing from feed refreshes in the same foreground period.
@@ -980,6 +986,13 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        Intent launchIntent = getIntent();
+        if (MyFirebaseMessagingService.isPushNotificationTapIntent(launchIntent)) {
+            try {
+                MyFirebaseMessagingService.dismissOpenedPush(this, launchIntent);
+            } catch (Exception ignored) {
+            }
+        }
         getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE);
         this.setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
 
@@ -988,8 +1001,14 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
                 () ->
                         MobileAds.initialize(
                                 HomePage.this, initializationStatus -> {}));
-//        RequestConfiguration.Builder requestConfiguration=new RequestConfiguration.Builder().setTestDeviceIds(Arrays.asList("CEB66515B6C9B2ECD92786955DF252CD"));
-//        MobileAds.setRequestConfiguration(requestConfiguration.build());
+        if (BuildConfig.DEBUG) {
+            MobileAds.setRequestConfiguration(
+                    new RequestConfiguration.Builder()
+                            .setTestDeviceIds(
+                                    java.util.Arrays.asList(
+                                            "CEB66515B6C9B2ECD92786955DF252CD"))
+                            .build());
+        }
         allsharedpreference = new Allsharedpreference(HomePage.this);
         Activity=this;
         activity=this;
@@ -1019,6 +1038,7 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
         my_feed_text = findViewById(R.id.my_feed_text);
 
         mFlipView = findViewById(R.id.flip_view);
+        FcmSyncHelper.scheduleHomeColdStartSync(this, mFlipView);
         local_distic_name = findViewById(R.id.local_distic_name);
         selelcted_local_distic_name = findViewById(R.id.selelcted_local_distic_name);
         /*post_artical_text = findViewById(R.id.post_artical_text);*/
@@ -1710,17 +1730,26 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
         if (hasEverAskedPostNotifications()) {
             return;
         }
-        installNotificationPermHandledThisProcess = true;
+        if (installNotifPermDelayPosted) {
+            return;
+        }
+        installNotifPermDelayPosted = true;
         getWindow().getDecorView().postDelayed(() -> {
+            installNotifPermDelayPosted = false;
             if (isFinishing() || isDestroyed()) return;
+            if (!getLifecycle().getCurrentState().isAtLeast(Lifecycle.State.RESUMED)) {
+                return;
+            }
             if (hasPostNotificationsPermission()) {
                 ensureNotificationPrefAlignedWithSystem(false);
                 markNotificationRuntimeAskedVersion();
+                installNotificationPermHandledThisProcess = true;
                 return;
             }
             if (hasEverAskedPostNotifications()) {
                 return;
             }
+            installNotificationPermHandledThisProcess = true;
             requestNotificationPermission(false /* force / viaAdminReprompt */);
             logNotificationPermissionAsk("HomePage", "install", false);
         }, 450L);
@@ -1856,25 +1885,37 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
         }
 
         // Play Store / first-install system sheet (Allow / Don't allow).
-        launchPostNotificationsSystemDialog();
+        if (!launchPostNotificationsSystemDialog()) {
+            installNotificationPermHandledThisProcess = false;
+        }
     }
 
-    /** Shows the install-style POST_NOTIFICATIONS system dialog over the feed. */
-    private void launchPostNotificationsSystemDialog() {
-        markEverAskedPostNotifications();
+    /**
+     * @return true when {@link ActivityCompat#requestPermissions} was submitted.
+     */
+    private boolean launchPostNotificationsSystemDialog() {
+        if (!getLifecycle().getCurrentState().isAtLeast(Lifecycle.State.RESUMED)) {
+            return false;
+        }
         expectNotifSettingsOrPermReturn = true;
         try {
             ActivityCompat.requestPermissions(
                     this,
                     new String[]{Manifest.permission.POST_NOTIFICATIONS},
                     REQ_POST_NOTIFICATIONS);
+            // Only mark asked after request was submitted — avoids skipping retry
+            // when the sheet never appeared (paused activity or request failure).
+            markEverAskedPostNotifications();
             // One-time: sheet was presented → local never-again for this wave
             // even if the process dies before the user responds.
             markCampaignShownOnSheetPresented();
+            return true;
         } catch (Exception e) {
             showLog("request POST_NOTIFICATIONS failed: " + e.getMessage());
             expectNotifSettingsOrPermReturn = false;
+            installNotificationPermHandledThisProcess = false;
             // Do not burn campaign wave — leave pending so next open can retry.
+            return false;
         }
     }
 
@@ -2607,16 +2648,18 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
 
     @Nullable
     private static FlipGoogleNativeAds findFeedNativePoolEntryExact(int reqPos) {
-        if (nativeGoogleAdList == null || nativeGoogleAdList.isEmpty()) {
+        synchronized (nativeGoogleAdListLock) {
+            if (nativeGoogleAdList == null || nativeGoogleAdList.isEmpty()) {
+                return null;
+            }
+            for (int i = 0; i < nativeGoogleAdList.size(); i++) {
+                FlipGoogleNativeAds packed = nativeGoogleAdList.get(i);
+                if (packed != null && packed.getReqPos() == reqPos) {
+                    return packed;
+                }
+            }
             return null;
         }
-        for (int i = 0; i < nativeGoogleAdList.size(); i++) {
-            FlipGoogleNativeAds packed = nativeGoogleAdList.get(i);
-            if (packed != null && packed.getReqPos() == reqPos) {
-                return packed;
-            }
-        }
-        return null;
     }
 
     public static boolean isFeedNativePoolEntryExpired(@NonNull FlipGoogleNativeAds packed) {
@@ -2631,20 +2674,23 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
     /** Destroy and remove only the Google native pooled for {@code reqPos}. */
     public static void evictFeedNativePoolSeat(int reqPos) {
         try {
-            if (nativeGoogleAdList != null) {
-                for (int i = nativeGoogleAdList.size() - 1; i >= 0; i--) {
-                    FlipGoogleNativeAds packed = nativeGoogleAdList.get(i);
-                    if (packed == null || packed.getReqPos() != reqPos) {
-                        continue;
-                    }
-                    if (packed.getAd() != null) {
-                        try {
-                            packed.getAd().destroy();
-                        } catch (Exception ignored) {
+            synchronized (nativeGoogleAdListLock) {
+                if (nativeGoogleAdList != null) {
+                    for (int i = nativeGoogleAdList.size() - 1; i >= 0; i--) {
+                        FlipGoogleNativeAds packed = nativeGoogleAdList.get(i);
+                        if (packed == null || packed.getReqPos() != reqPos) {
+                            continue;
                         }
+                        NativeAd adToDestroy = packed.getAd();
                         packed.setAd(null);
+                        nativeGoogleAdList.remove(i);
+                        if (adToDestroy != null) {
+                            try {
+                                adToDestroy.destroy();
+                            } catch (Exception ignored) {
+                            }
+                        }
                     }
-                    nativeGoogleAdList.remove(i);
                 }
             }
             if (nativeGoogleAdArray != null) {
@@ -2719,6 +2765,38 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
         synchronized (feedNativePrefetchArmedReqPos) {
             feedNativePrefetchArmedReqPos.remove(reqPos);
         }
+    }
+
+    /**
+     * True once prefetch or any prior AdMob path touched this seat (in-flight, backoff,
+     * or session one-shot). Flip settle must not start a new {@code AdLoader} when true —
+     * only pool paint / wait for in-flight prefetch.
+     */
+    private boolean feedNativeSeatHadPriorLoadAttempt(
+            @Nullable String coordType, @Nullable String seatCode, int seatPos) {
+        synchronized (feedNativeAttemptedReqPos) {
+            if (feedNativeAttemptedReqPos.contains(seatPos)) {
+                return true;
+            }
+        }
+        if (isFeedNativeSeatRequestInFlight(seatPos)) {
+            return true;
+        }
+        if (TextUtils.isEmpty(seatCode)) {
+            return false;
+        }
+        final String type = TextUtils.isEmpty(coordType) ? "google" : coordType;
+        try {
+            if (NativeAdCacheCoordinator.get().isInFlight(type, seatCode, seatPos)) {
+                return true;
+            }
+            if (NativeAdCacheCoordinator.get().millisUntilRetryAllowed(type, seatCode, seatPos)
+                    > 0L) {
+                return true;
+            }
+        } catch (Exception ignored) {
+        }
+        return false;
     }
 
     /** Way2 ad seat keeps footer visible; only share/rating cards are full-bleed. */
@@ -2884,6 +2962,10 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
                         super.onAdFailedToLoad(error);
                         clearFeedNativeSeatRequestInFlight(ad_req_position);
                         clearFeedNativePrefetchArm(ad_req_position);
+                        // Allow coordinator backoff + prefetch to retry; stay-refresh is off.
+                        synchronized (feedNativeAttemptedReqPos) {
+                            feedNativeAttemptedReqPos.remove(ad_req_position);
+                        }
                         maybePrefetchNativeAdsForFeedSlots();
                         boolean noFill =
                                 error.getCode() == AdRequest.ERROR_CODE_NO_FILL;
@@ -2963,6 +3045,8 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
                         new NativeAdOptions.Builder()
                                 .setAdChoicesPlacement(NativeAdOptions.ADCHOICES_TOP_RIGHT)
                                 .setMediaAspectRatio(NativeAdOptions.NATIVE_MEDIA_ASPECT_RATIO_ANY)
+                                .setVideoOptions(
+                                        new VideoOptions.Builder().setStartMuted(true).build())
                                 .build())
                 .forNativeAd(new NativeAd.OnNativeAdLoadedListener() {
                     @Override
@@ -3023,6 +3107,9 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
         } catch (Exception e) {
             clearFeedNativeSeatRequestInFlight(ad_req_position);
             clearFeedNativePrefetchArm(ad_req_position);
+            synchronized (feedNativeAttemptedReqPos) {
+                feedNativeAttemptedReqPos.remove(ad_req_position);
+            }
             maybePrefetchNativeAdsForFeedSlots();
             try {
                 NativeAdCacheCoordinator.get().onFailed(
@@ -3038,38 +3125,40 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
             String adCode,
             Integer ad_req_position,
             boolean replaceExisting) {
-        if (nativeGoogleAdList == null) {
-            nativeGoogleAdList = new ArrayList<>();
-        }
-        if (nativeGoogleAdArray == null) {
-            nativeGoogleAdArray = new ArrayList<>();
-        }
         NativeAd oldToDestroy = null;
-        FlipGoogleNativeAds existing = null;
-        for (int i = 0; i < nativeGoogleAdList.size(); i++) {
-            FlipGoogleNativeAds packed = nativeGoogleAdList.get(i);
-            if (packed != null && packed.getReqPos() == ad_req_position) {
-                existing = packed;
-                break;
+        synchronized (nativeGoogleAdListLock) {
+            if (nativeGoogleAdList == null) {
+                nativeGoogleAdList = new ArrayList<>();
             }
-        }
-        if (existing != null) {
-            oldToDestroy = existing.getAd();
-            existing.setAd(nativeAd);
-            existing.setAdCode(adCode);
-            existing.setClaimed(false);
-            existing.setImpressed(false);
-            existing.setLoadedAtMs(System.currentTimeMillis());
-        } else {
-            FlipGoogleNativeAds flipGoogleNativeAds = new FlipGoogleNativeAds();
-            flipGoogleNativeAds.setAd(nativeAd);
-            flipGoogleNativeAds.setAdCode(adCode);
-            flipGoogleNativeAds.setReqPos(ad_req_position);
-            flipGoogleNativeAds.setLoadedAtMs(System.currentTimeMillis());
-            nativeGoogleAdList.add(flipGoogleNativeAds);
-        }
-        if (!nativeGoogleAdArray.contains(ad_req_position)) {
-            nativeGoogleAdArray.add(ad_req_position);
+            if (nativeGoogleAdArray == null) {
+                nativeGoogleAdArray = new ArrayList<>();
+            }
+            FlipGoogleNativeAds existing = null;
+            for (int i = 0; i < nativeGoogleAdList.size(); i++) {
+                FlipGoogleNativeAds packed = nativeGoogleAdList.get(i);
+                if (packed != null && packed.getReqPos() == ad_req_position) {
+                    existing = packed;
+                    break;
+                }
+            }
+            if (existing != null) {
+                oldToDestroy = existing.getAd();
+                existing.setAd(nativeAd);
+                existing.setAdCode(adCode);
+                existing.setClaimed(false);
+                existing.setImpressed(false);
+                existing.setLoadedAtMs(System.currentTimeMillis());
+            } else {
+                FlipGoogleNativeAds flipGoogleNativeAds = new FlipGoogleNativeAds();
+                flipGoogleNativeAds.setAd(nativeAd);
+                flipGoogleNativeAds.setAdCode(adCode);
+                flipGoogleNativeAds.setReqPos(ad_req_position);
+                flipGoogleNativeAds.setLoadedAtMs(System.currentTimeMillis());
+                nativeGoogleAdList.add(flipGoogleNativeAds);
+            }
+            if (!nativeGoogleAdArray.contains(ad_req_position)) {
+                nativeGoogleAdArray.add(ad_req_position);
+            }
         }
         // Keep feed shell ad_code aligned so FlipperAdapter match (code+reqPos) hits.
         try {
@@ -3169,10 +3258,15 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
                                 page != null
                                         && adapter.repaintAdNativeOnVisiblePage(
                                                 page, positionx, reqPos);
+                        if (!painted && page != null) {
+                            painted =
+                                    adapter.retryRepaintAdNativeOnVisiblePage(
+                                            page, positionx, reqPos);
+                        }
                         showLog(
                                 painted
                                         ? "rebind in-place paint reqPos=" + reqPos
-                                        : "rebind skip notify off-screen reqPos=" + reqPos);
+                                        : "rebind skip in-place paint reqPos=" + reqPos);
                         if (painted && seat != null) {
                             String unit =
                                     !TextUtils.isEmpty(seat.getAd_code())
@@ -3395,10 +3489,15 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
      * Re-insert seats at {@link FeedAdConfig#FIXED_AD_POSITIONS} after article merge
      * (public edge ships no {@code post_type=ad} rows).
      */
-    private void advanceFeedSkipAfterResponse(ModelClass body, int reqPos) {
+    private void advanceFeedSkipAfterResponse(
+            ModelClass body,
+            int reqPos,
+            int articleRowsInResponse,
+            boolean plainEdgePayload) {
         if (body == null) {
             return;
         }
+        final long actualBefore = actual_skip;
         Integer respSkip = body.getSkip();
         Long respActual = body.getActualSkip();
         if (reqPos == 3) {
@@ -3421,6 +3520,37 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
                 actual_skip = respSkip.longValue();
             }
             feedCurrentPage = 1;
+        }
+        clampCategorySkipAfterSparseEdgePage(
+                reqPos, articleRowsInResponse, plainEdgePayload, actualBefore);
+    }
+
+    /**
+     * Profile category R2 snapshots may ship {@code actual_skip} for a full page while
+     * returning only a few rows (sparse ZSET). Clamping keeps List pagination continuous.
+     */
+    private void clampCategorySkipAfterSparseEdgePage(
+            int reqPos,
+            int articleRowsInResponse,
+            boolean plainEdgePayload,
+            long actualBefore) {
+        if (!plainEdgePayload
+                || category_id <= 0
+                || articleRowsInResponse <= 0
+                || articleRowsInResponse >= PublicEdgeFeedHelper.EDGE_FEED_PAGE_SIZE) {
+            return;
+        }
+        final long minActual = (reqPos == 3 ? actualBefore : 0L) + articleRowsInResponse;
+        if (actual_skip > minActual) {
+            showLog(
+                    "category sparse edge — clamp actual_skip "
+                            + actual_skip
+                            + " → "
+                            + minActual
+                            + " cat="
+                            + category_id);
+            actual_skip = minActual;
+            skip = (int) Math.min(Integer.MAX_VALUE, minActual);
         }
     }
 
@@ -3485,7 +3615,7 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
                 HomePage.this, Constants.isVideoPostsSelected, Constants.PREF_NAME)) {
             return false;
         }
-        if (category_id == -1) {
+        if (category_id == -1 || category_id > 0) {
             return true;
         }
         return category_id == 0 && !localFeedFromDailyUpdates;
@@ -3825,10 +3955,12 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
                         flipGoogleNativeAds.setInterstitialAd(interstitialAd);
                         flipGoogleNativeAds.setAdCode(adCode);
                         flipGoogleNativeAds.setReqPos(ad_req_position);
-                        if (!nativeGoogleAdArray.contains(list.get(positionx).getAd_req_position())) {
-                            nativeGoogleAdArray.add(ad_req_position);
+                        synchronized (nativeGoogleAdListLock) {
+                            if (!nativeGoogleAdArray.contains(list.get(positionx).getAd_req_position())) {
+                                nativeGoogleAdArray.add(ad_req_position);
+                            }
+                            nativeGoogleAdList.add(flipGoogleNativeAds);
                         }
-                        nativeGoogleAdList.add(flipGoogleNativeAds);
                         try {
                             if(interstitialAd.getResponseInfo()!=null && interstitialAd.getResponseInfo().getLoadedAdapterResponseInfo()!=null &&
                                     interstitialAd.getResponseInfo().getLoadedAdapterResponseInfo().getAdapterClassName()!=null){
@@ -4565,7 +4697,9 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
             no_article_message = "Please wait while loading ...";
             isFromLocalArticles = false;
             category_id = cat;
-            nativeGoogleAdList = new ArrayList<>();
+            synchronized (nativeGoogleAdListLock) {
+                nativeGoogleAdList = new ArrayList<>();
+            }
             nativeFBAdList = new ArrayList<>();
             try {
                 if (mFlipView != null) {
@@ -6696,6 +6830,58 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
         try {
             if (adapter != null && mFlipView != null) {
                 adapter.pauseOffscreenMedia(mFlipView);
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    /**
+     * Stop flip audio when the feed is covered (Daily Updates, calendar, etc.).
+     * Mirrors onPause / leave-article: Exo, YouTube, native ad/VAST/WebView, TTS.
+     */
+    private void stopFlipFeedMediaForAuxiliaryOpen() {
+        try {
+            ArticleTtsHelper.stopAll();
+        } catch (Exception ignored) {
+        }
+        try {
+            pauseVideo();
+        } catch (Exception ignored) {
+        }
+        isPlayingVideoInFullScreen = false;
+        try {
+            FlipperAdapter.fullscreen = false;
+        } catch (Exception ignored) {
+        }
+        try {
+            if (FlipperAdapter.exoPlayer != null) {
+                FlipperAdapter.exoPlayer.setPlayWhenReady(false);
+                try {
+                    FlipperAdapter.exoPlayer.pause();
+                } catch (Exception ignored) {
+                }
+                FlipperAdapter.exoPlayer.stop();
+                try {
+                    FlipperAdapter.releaseActiveExoPlayer();
+                } catch (Exception ignored) {
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        try {
+            if (adapter != null && adapter.nativeAd != null
+                    && adapter.nativeAd.getMediaContent() != null
+                    && adapter.nativeAd.getMediaContent().getVideoController() != null) {
+                adapter.nativeAd.getMediaContent().getVideoController().mute(true);
+                adapter.nativeAd.getMediaContent().getVideoController().pause();
+            }
+        } catch (Exception ignored) {
+        }
+        try {
+            if (player != null) {
+                player.setPlayWhenReady(false);
+                player.stop();
+                player.seekTo(0);
             }
         } catch (Exception ignored) {
         }
@@ -8948,8 +9134,12 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
         return existing > incomingArticleRows;
     }
 
-    private void maybeEnqueueSpecialListSupplementAfterSparseR2(int reqPos, int paintedRows) {
-        if (!isSpecialFeedActive() || reqPos == 3 || skip > 0L) {
+    private void maybeEnqueueSparseR2ListSupplement(int reqPos, int paintedRows) {
+        final boolean categoryFeed = category_id > 0;
+        if ((!isSpecialFeedActive() && !categoryFeed) || reqPos == 3) {
+            return;
+        }
+        if (!categoryFeed && skip > 0L) {
             return;
         }
         if (paintedRows <= 0 || paintedRows >= SPECIAL_R2_SUPPLEMENT_MIN_ROWS) {
@@ -8960,11 +9150,19 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
         }
         specialListSupplementFeedGen = listAllArticlesGen;
         clearMainPublicEdgePage0Satisfied();
+        if (categoryFeed) {
+            skip = 0;
+            actual_skip = 0;
+            feedCurrentPage = 0;
+        }
         showLog(
-                "special R2 sparse rows="
+                (categoryFeed ? "category" : "special")
+                        + " R2 sparse rows="
                         + paintedRows
                         + " — supplement List_All_Articles once gen="
-                        + listAllArticlesGen);
+                        + listAllArticlesGen
+                        + " cat="
+                        + category_id);
         annotateIntentionalListOrigin(category_id);
         enqueueListAllArticlesOrigin(category_id, reqPos, listAllArticlesGen, false);
     }
@@ -9203,7 +9401,12 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
                                     "feed pagination: server returned rows but all deduped"
                                             + " — soft List retry skip="
                                             + skip);
-                            advanceFeedSkipAfterResponse(validateUserOtp, reqPos);
+                            advanceFeedSkipAfterResponse(
+                                    validateUserOtp,
+                                    reqPos,
+                                    countFeedArticleRows(validateUserOtp.getData()),
+                                    encreptionRequest != null
+                                            && encreptionRequest.isPublicEdgePlainPayload());
                             clearPaginationInFlight();
                             enqueueListAllArticlesOrigin(
                                     category_id, 3, listAllArticlesGen, true);
@@ -9216,7 +9419,16 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
                         }
                         requestSize = list.size();
                         last_post_id = validateUserOtp.getLastPostId();
-                        advanceFeedSkipAfterResponse(validateUserOtp, reqPos);
+                        final int mergedArticleRows =
+                                Math.max(0, list.size() - listSizeBefore);
+                        advanceFeedSkipAfterResponse(
+                                validateUserOtp,
+                                reqPos,
+                                mergedArticleRows > 0
+                                        ? mergedArticleRows
+                                        : incomingArticleRows,
+                                encreptionRequest != null
+                                        && encreptionRequest.isPublicEdgePlainPayload());
                         if (!list.isEmpty()
                                 && list.get(0) != null
                                 && list.get(0).getPostId() != null) {
@@ -9256,11 +9468,11 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
                                     && (category_id == 0
                                             || category_id == -1
                                             || category_id > 0)) {
-                                if (isSpecialFeedMode()
+                                if ((isSpecialFeedMode() || category_id > 0)
                                         && incomingArticleRows > 0
                                         && incomingArticleRows
                                                 < SPECIAL_R2_SUPPLEMENT_MIN_ROWS) {
-                                    maybeEnqueueSpecialListSupplementAfterSparseR2(
+                                    maybeEnqueueSparseR2ListSupplement(
                                             reqPos, incomingArticleRows);
                                 } else {
                                     markMainPublicEdgePage0Satisfied(
@@ -10215,13 +10427,6 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
                     isFeedNativeSeatRequestInFlight(seatPos)
                             || NativeAdCacheCoordinator.get().isInFlight(
                                     coordType, seatCode, seatPos);
-            if (!sdkInFlight) {
-                try {
-                    NativeAdCacheCoordinator.get().allowSettleRetry(
-                            coordType, seatCode, seatPos);
-                } catch (Exception ignored) {
-                }
-            }
             if (isFeedAdSeatPoolReady(seatType, seatPos)) {
                 showLog("ad seat pool ready — in-place paint only reqPos=" + seatPos);
                 rebindAdsScreenAfterNativeLoad(seatPos);
@@ -10229,12 +10434,28 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
             } else if (sdkInFlight) {
                 showLog("ad seat in-flight — skip settle AdMob reqPos=" + seatPos);
                 scheduleAdSeatStayRefresh();
-            } else {
+                // Fill may complete before in-flight flag clears; onNativeAdLoaded also repaints.
+                if (isFeedAdSeatPoolReady(seatType, seatPos)) {
+                    rebindAdsScreenAfterNativeLoad(seatPos);
+                }
+            } else if (feedNativeSeatHadPriorLoadAttempt(coordType, seatCode, seatPos)) {
+                // 2-ahead prefetch already tried this seat — no new AdMob on land; paint when pool fills.
                 showLog("ad seat empty — skip settle AdMob (prefetch-only) reqPos=" + seatPos);
+                scheduleAdSeatStayRefresh();
+            } else {
+                // First card is an ad (or user outran prefetch): one on-land load only if never warmed.
+                showLog("ad seat empty — settle AdMob (prefetch never started) reqPos=" + seatPos);
+                loadAds(seatCode, seatPos, seatType, false, false);
                 scheduleAdSeatStayRefresh();
             }
         } else {
             cancelAdSeatStayRefresh();
+            try {
+                if (adapter != null) {
+                    adapter.muteNativeAdIfOffSeat(positionx);
+                }
+            } catch (Exception ignored) {
+            }
         }
         try {
             maybePrefetchNativeAdsForFeedSlots();
@@ -10365,21 +10586,31 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
 
     private void destroyLoadedNativeAds() {
         try {
-            if (nativeGoogleAdList != null) {
-                for (FlipGoogleNativeAds packed : nativeGoogleAdList) {
-                    if (packed == null) {
-                        continue;
-                    }
-                    if (packed.getAd() != null) {
-                        packed.getAd().destroy();
+            synchronized (nativeGoogleAdListLock) {
+                if (nativeGoogleAdList != null) {
+                    while (!nativeGoogleAdList.isEmpty()) {
+                        FlipGoogleNativeAds packed =
+                                nativeGoogleAdList.remove(nativeGoogleAdList.size() - 1);
+                        if (packed == null) {
+                            continue;
+                        }
+                        NativeAd googleAd = packed.getAd();
                         packed.setAd(null);
-                    }
-                    if (packed.getFbAd() != null) {
-                        packed.getFbAd().destroy();
-                        packed.setFbAd(null);
+                        if (googleAd != null) {
+                            try {
+                                googleAd.destroy();
+                            } catch (Exception ignored) {
+                            }
+                        }
+                        if (packed.getFbAd() != null) {
+                            try {
+                                packed.getFbAd().destroy();
+                            } catch (Exception ignored) {
+                            }
+                            packed.setFbAd(null);
+                        }
                     }
                 }
-                nativeGoogleAdList.clear();
             }
             if (nativeFBAdList != null) {
                 for (FlipGoogleNativeAds packed : nativeFBAdList) {
@@ -10461,6 +10692,11 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
 
         }
         try {
+            // OS Settings tray toggled back ON while pref still false (e.g. after campaign
+            // wrote OFF) — align before install/reprompt guards can short-circuit.
+            if (isSystemNotificationsEnabledSafe() && hasPostNotificationsPermission()) {
+                ensureNotificationPrefAlignedWithSystem(false);
+            }
             if (notificationSoftAllowSettledThisOpen) {
                 askOnOpenHandledThisResume = true;
                 expectNotifSettingsOrPermReturn = false;
@@ -11857,6 +12093,7 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
                         allsharedpreference.setShared_Booleen(Allsharedpreference.Language, true);
                         String json = gson.toJson(languageSelectionResponse); // myObject - instance of MyObject
                         allsharedpreference.setShared_String(Allsharedpreference.Translator, json);
+                        FcmSyncHelper.syncFcmIfNeeded(getApplicationContext());
                     }
 
                 }
@@ -12132,6 +12369,8 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
     /** Soft Daily Updates tab open: hub above footer, FlipView covered. */
     private void performDailyUpdatesOpen() {
         showLog("performDailyUpdatesOpen");
+        // Leave Special/main flip (full_video, half, ads, TTS) before covering FlipView.
+        stopFlipFeedMediaForAuxiliaryOpen();
         if (!ProfileHubConfigHelper.isFooterShowVideos(this) || !isDeviceOnline()) {
             return;
         }
@@ -12285,7 +12524,9 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
             no_article_message = "Please wait while loading ...";
             isFromLocalArticles = false;
             category_id = 0;
-            nativeGoogleAdList = new ArrayList<>();
+            synchronized (nativeGoogleAdListLock) {
+                nativeGoogleAdList = new ArrayList<>();
+            }
             nativeFBAdList = new ArrayList<>();
             try {
                 if (mFlipView != null) {
@@ -12384,6 +12625,7 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
         if (isSearchFeedActive()) {
             return;
         }
+        stopFlipFeedMediaForAuxiliaryOpen();
         hideLocalFeedChromeThin();
         flashNewsModeActive = false;
         localFeedFromDailyUpdates = false;
@@ -12593,6 +12835,9 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
         if (isFinishing() || isDestroyed()) {
             return;
         }
+        if (isSpecialFeedMode() || isDailyUpdatesMode()) {
+            stopFlipFeedMediaForAuxiliaryOpen();
+        }
         final boolean leavingOther = isDailyUpdatesMode()
                 || isCalendarMode()
                 || flashNewsModeActive
@@ -12618,10 +12863,16 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
             applyFooterCenterShare();
         } catch (Exception ignored) {
         }
+        armSnapFooterMotion();
         try {
             selectFooterTabWithoutMotion(R.id.navigation_home);
         } catch (Exception ignored) {
         }
+        try {
+            suspendFooterMenuUpdates();
+        } catch (Exception ignored) {
+        }
+        scheduleRestoreFooterMotion();
         try {
             if (mFlipView != null) {
                 mFlipView.setVisibility(View.VISIBLE);
@@ -13987,6 +14238,7 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
         if (!isDeviceOnline() || isFinishing() || isDestroyed()) {
             return;
         }
+        stopFlipFeedMediaForAuxiliaryOpen();
         calendarFromDailyUpdates = fromDailyUpdates;
         calendarModeActive = true;
         try {
