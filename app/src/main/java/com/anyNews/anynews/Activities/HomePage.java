@@ -931,8 +931,11 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
     private boolean notificationRepromptHandledThisProcess = false;
     /** Process-once for post-install/update permission (independent of admin wave). */
     private boolean installNotificationPermHandledThisProcess = false;
-    /** Avoid stacking install notification delayed runnables on rapid onResume. */
+    /** Arms install POST_NOTIFICATIONS until feed reveal or fallback timeout. */
     private boolean installNotifPermDelayPosted = false;
+    private static final long INSTALL_NOTIF_PERM_AFTER_FEED_FALLBACK_MS = 2750L;
+    private static final long NOTIF_WEEKLY_PROMPT_INTERVAL_MS = 7L * 24L * 60L * 60L * 1000L;
+    @Nullable private Runnable installNotifPermFallbackRunnable;
     /**
      * Ask-on-open: once per resume so mid-session Settings disable still re-prompts on return,
      * without re-firing from feed refreshes in the same foreground period.
@@ -967,6 +970,13 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
     private boolean notificationSoftAllowSettledThisOpen = false;
     /** True while we expect pause/stop from POST_NOTIFICATIONS or Open settings. */
     private boolean expectNotifSettingsOrPermReturn = false;
+    /**
+     * Set in {@link #handlePostNotificationsPermissionResult} before {@link #onResume} so
+     * pause→resume from the OS sheet does not clear ask-on-open or re-prompt.
+     */
+    private boolean postNotifPermissionHandledThisResume = false;
+    /** One-shot feed retry after first-install grant when page-0 was stuck on shimmer. */
+    private boolean feedRetryAfterNotifGrantScheduled = false;
     @Nullable private GreetingFeedCoordinator greetingFeedCoordinator;
     /** Greeting slot refresh must use List origin — CF GET can HIT a prior-slot twin. */
     private volatile boolean greetingQuietOriginPage0;
@@ -1521,6 +1531,34 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
         markNotificationRuntimeAskedVersion();
     }
 
+    /** API 33+: runtime + tray; API 32 and below: tray only. */
+    private boolean areNotificationsFullyEnabled() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            return hasPostNotificationsPermission() && isSystemNotificationsEnabledSafe();
+        }
+        return isSystemNotificationsEnabledSafe();
+    }
+
+    /** Missing or 0L → eligible (first install); else at least 7 days since last prompt. */
+    private boolean isWeeklyNotificationPromptDue() {
+        long lastMs = SharedPrefsData.getLong(
+                getApplicationContext(),
+                Constants.LAST_NOTIF_WEEKLY_PROMPT_MS,
+                Constants.PREF_NAME);
+        if (lastMs == 0L) {
+            return true;
+        }
+        return System.currentTimeMillis() - lastMs >= NOTIF_WEEKLY_PROMPT_INTERVAL_MS;
+    }
+
+    private void markWeeklyNotificationPromptShown() {
+        SharedPrefsData.putLong(
+                getApplicationContext(),
+                Constants.LAST_NOTIF_WEEKLY_PROMPT_MS,
+                System.currentTimeMillis(),
+                Constants.PREF_NAME);
+    }
+
     private boolean isAdminNotificationRepromptDue() {
         // OS / runtime off is the product meaning of "notifications OFF" (Daily
         // Updates bell). Server notification_flag often stays true after deny —
@@ -1707,52 +1745,139 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
     }
 
     /**
-     * First install / never requested POST_NOTIFICATIONS: show the OS Allow /
-     * Don't allow sheet once. Independent of admin ask-on-open / one-time.
-     * After that decision, admin campaigns own any re-prompt.
+     * Client weekly prompt (first install = never prompted / 0L timestamp).
+     * Waits for first feed card; independent of admin ask-on-open unless a
+     * reprompt wave already ran this process.
      */
     private void maybeRequestInstallNotificationPermission() {
         if (installNotificationPermHandledThisProcess || notificationRepromptHandledThisProcess) {
             return;
         }
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
-            // Pre-13: ensure opt-in pref tracks system tray when not user-disabled.
+        if (areNotificationsFullyEnabled()) {
             ensureNotificationPrefAlignedWithSystem(false);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                markNotificationRuntimeAskedVersion();
+            }
             return;
         }
-        if (hasPostNotificationsPermission()) {
-            ensureNotificationPrefAlignedWithSystem(false);
-            markNotificationRuntimeAskedVersion();
+        if (!isWeeklyNotificationPromptDue()) {
             return;
         }
-        // Already showed the system sheet (Allow or Don't allow) → do not
-        // re-ask via install when admin modes are OFF (no soft/Settings spam).
-        if (hasEverAskedPostNotifications()) {
-            return;
-        }
+        scheduleInstallNotificationPermissionAfterFeedReveal();
+    }
+
+    /** Wait for first article paint (shimmer off) before install sheet; offline/empty uses fallback. */
+    private void scheduleInstallNotificationPermissionAfterFeedReveal() {
         if (installNotifPermDelayPosted) {
             return;
         }
         installNotifPermDelayPosted = true;
-        getWindow().getDecorView().postDelayed(() -> {
+        final View decor = getWindow().getDecorView();
+        if (installNotifPermFallbackRunnable != null) {
+            decor.removeCallbacks(installNotifPermFallbackRunnable);
+        }
+        installNotifPermFallbackRunnable = () -> {
+            installNotifPermFallbackRunnable = null;
+            presentInstallNotificationPermissionIfEligible();
+        };
+        decor.postDelayed(installNotifPermFallbackRunnable, INSTALL_NOTIF_PERM_AFTER_FEED_FALLBACK_MS);
+    }
+
+    private void cancelInstallNotificationPermissionFallback() {
+        if (installNotifPermFallbackRunnable != null) {
+            getWindow().getDecorView().removeCallbacks(installNotifPermFallbackRunnable);
+            installNotifPermFallbackRunnable = null;
+        }
+    }
+
+    private void maybeRequestInstallNotificationPermissionAfterFeedReveal() {
+        if (!installNotifPermDelayPosted) {
+            return;
+        }
+        if (list == null || list.isEmpty()) {
+            return;
+        }
+        cancelInstallNotificationPermissionFallback();
+        presentInstallNotificationPermissionIfEligible();
+    }
+
+    private void presentInstallNotificationPermissionIfEligible() {
+        if (installNotificationPermHandledThisProcess || notificationRepromptHandledThisProcess) {
             installNotifPermDelayPosted = false;
-            if (isFinishing() || isDestroyed()) return;
-            if (!getLifecycle().getCurrentState().isAtLeast(Lifecycle.State.RESUMED)) {
-                return;
-            }
-            if (hasPostNotificationsPermission()) {
-                ensureNotificationPrefAlignedWithSystem(false);
+            cancelInstallNotificationPermissionFallback();
+            return;
+        }
+        if (isFinishing() || isDestroyed()) {
+            installNotifPermDelayPosted = false;
+            cancelInstallNotificationPermissionFallback();
+            return;
+        }
+        if (!getLifecycle().getCurrentState().isAtLeast(Lifecycle.State.RESUMED)) {
+            installNotifPermDelayPosted = false;
+            cancelInstallNotificationPermissionFallback();
+            return;
+        }
+        installNotifPermDelayPosted = false;
+        cancelInstallNotificationPermissionFallback();
+        if (areNotificationsFullyEnabled()) {
+            ensureNotificationPrefAlignedWithSystem(false);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 markNotificationRuntimeAskedVersion();
-                installNotificationPermHandledThisProcess = true;
-                return;
-            }
-            if (hasEverAskedPostNotifications()) {
-                return;
             }
             installNotificationPermHandledThisProcess = true;
-            requestNotificationPermission(false /* force / viaAdminReprompt */);
+            return;
+        }
+        if (!isWeeklyNotificationPromptDue()) {
+            installNotificationPermHandledThisProcess = true;
+            return;
+        }
+        installNotificationPermHandledThisProcess = true;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+                && !hasPostNotificationsPermission()
+                && canShowPostNotificationsSystemDialog()) {
+            if (!launchPostNotificationsSystemDialog()) {
+                installNotificationPermHandledThisProcess = false;
+                return;
+            }
             logNotificationPermissionAsk("HomePage", "install", false);
-        }, 450L);
+            return;
+        }
+        showWeeklyNotificationSoftPrompt();
+        logNotificationPermissionAsk("HomePage", "install", false);
+    }
+
+    /**
+     * Weekly / pre-13 soft prompt: breaking news copy, Turn on → app notification
+     * settings, Not now dismisses. Timestamp is recorded when the dialog is shown.
+     */
+    private void showWeeklyNotificationSoftPrompt() {
+        if (isFinishing() || isDestroyed()) return;
+        if (notificationSettingsDialogShowing) return;
+        if (areNotificationsFullyEnabled()) return;
+        notificationSettingsDialogShowing = true;
+        try {
+            new AlertDialog.Builder(this)
+                    .setTitle(R.string.app_name)
+                    .setMessage(
+                            "Allow notifications to get breaking news alerts? You can keep reading either way.")
+                    .setPositiveButton(
+                            "Turn on",
+                            (dialog, which) -> {
+                                notificationSoftAllowSettledThisOpen = true;
+                                askOnOpenHandledThisResume = true;
+                                expectNotifSettingsOrPermReturn = true;
+                                openAppNotificationSettingsForReprompt();
+                            })
+                    .setNegativeButton(
+                            "Not now",
+                            (dialog, which) -> askOnOpenHandledThisResume = true)
+                    .setOnDismissListener(d -> notificationSettingsDialogShowing = false)
+                    .show();
+            markWeeklyNotificationPromptShown();
+        } catch (Exception e) {
+            notificationSettingsDialogShowing = false;
+            showLog("weekly notification dialog failed: " + e.getMessage());
+        }
     }
 
     private void markNotificationRuntimeAskedVersion() {
@@ -1906,6 +2031,7 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
             // Only mark asked after request was submitted — avoids skipping retry
             // when the sheet never appeared (paused activity or request failure).
             markEverAskedPostNotifications();
+            markWeeklyNotificationPromptShown();
             // One-time: sheet was presented → local never-again for this wave
             // even if the process dies before the user responds.
             markCampaignShownOnSheetPresented();
@@ -1938,12 +2064,14 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
         expectNotifSettingsOrPermReturn = false;
         // Permission UI always causes pause/resume — keep ask-on-open settled so
         // we cannot immediately reappear after Allow/Deny.
+        postNotifPermissionHandledThisResume = true;
         askOnOpenHandledThisResume = true;
         // Source-only Don't allow / Accepted: OS POST_NOTIFICATIONS result only.
         if (granted) {
             finishPendingCampaignAckAccepted();
             notificationSoftAllowSettledThisOpen = false;
             onNotificationPermissionGrantedFromReprompt(viaAdmin);
+            maybeRetryFeedLoadAfterNotificationPermission();
             return;
         }
         finishPendingCampaignAckDontAllow();
@@ -1957,6 +2085,7 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
         // Soft-Allow → OS Don't allow: stay dismissed for this open (no soft loop).
         // Next real background→resume may ask again while admin ask-on-open is ON.
         notificationSoftAllowSettledThisOpen = true;
+        maybeRetryFeedLoadAfterNotificationPermission();
     }
 
     /** One-time: user Allowed (or already fully ON). */
@@ -2031,6 +2160,9 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
             return;
         }
         notificationSettingsDialogShowing = true;
+        if (pendingCampaignRepromptAck) {
+            markWeeklyNotificationPromptShown();
+        }
         final boolean needSettingsForTray =
                 hasPostNotificationsPermission() && !isSystemNotificationsEnabledSafe();
         try {
@@ -2163,6 +2295,10 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
             return;
         }
 
+        if (!isWeeklyNotificationPromptDue()) {
+            return;
+        }
+
         notificationRepromptHandledThisProcess = true;
         installNotificationPermHandledThisProcess = true;
         // pending until sheet presented / soft dialog / result — then
@@ -2190,6 +2326,69 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
                 Constants.NOTIFICATION_REPROMPT_DUE,
                 false,
                 Constants.PREF_NAME);
+    }
+
+    /**
+     * Cold start: permission dialog can leave page-0 in flight or dropped — reload if still empty.
+     * Runs after Allow and Don't allow.
+     */
+    private void maybeRetryFeedLoadAfterNotificationPermission() {
+        if (feedRetryAfterNotifGrantScheduled) {
+            return;
+        }
+        feedRetryAfterNotifGrantScheduled = true;
+        getWindow().getDecorView().post(() -> maybeRetryFeedLoadAfterNotificationPermissionDeferred(0));
+    }
+
+    private void maybeRetryFeedLoadAfterNotificationPermissionDeferred(final int attempt) {
+        if (isFinishing() || isDestroyed()) {
+            return;
+        }
+        if (searchSession.isActive()) {
+            return;
+        }
+        if (list != null && !list.isEmpty()) {
+            hideHomeFeedLoadingReveal(true);
+            if (layout_with_data != null) {
+                layout_with_data.setVisibility(View.VISIBLE);
+            }
+            if (mFlipView != null) {
+                mFlipView.setVisibility(View.VISIBLE);
+            }
+            return;
+        }
+        boolean networkInflight = false;
+        try {
+            networkInflight =
+                    isListAllArticlesCallInflight()
+                            || R2MainFeedHelper.isFetchInFlight(
+                                    getApplicationContext(), 0, isSpecialFeedMode(), category_id)
+                            || PublicEdgeFeedHelper.isPublicFeedGetInFlight(
+                                    getApplicationContext(),
+                                    category_id,
+                                    0,
+                                    Math.max(resolvePushPostIdForFeed(), SHARE_ID),
+                                    isSpecialFeedMode(),
+                                    flashNewsModeActive);
+        } catch (Exception ignored) {
+        }
+        if (networkInflight && attempt < 4) {
+            getWindow()
+                    .getDecorView()
+                    .postDelayed(
+                            () -> maybeRetryFeedLoadAfterNotificationPermissionDeferred(attempt + 1),
+                            350L);
+            return;
+        }
+        if (networkInflight) {
+            return;
+        }
+        try {
+            showLog("feed retry after POST_NOTIFICATIONS grant cat=" + category_id);
+            inlist(category_id);
+        } catch (Exception e) {
+            showLog("feed retry after notif grant failed: " + e.getMessage());
+        }
     }
 
     private void onNotificationPermissionGrantedFromReprompt(boolean viaAdminReprompt) {
@@ -3950,13 +4149,18 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
             public void onAdLoaded(@NonNull InterstitialAd interstitialAd) {
                 super.onAdLoaded(interstitialAd);
                 try {
-                    if (list != null && list.size() > 0) {
+                    if (list != null
+                            && !list.isEmpty()
+                            && positionx >= 0
+                            && positionx < list.size()) {
                         FlipGoogleNativeAds flipGoogleNativeAds = new FlipGoogleNativeAds();
                         flipGoogleNativeAds.setInterstitialAd(interstitialAd);
                         flipGoogleNativeAds.setAdCode(adCode);
                         flipGoogleNativeAds.setReqPos(ad_req_position);
                         synchronized (nativeGoogleAdListLock) {
-                            if (!nativeGoogleAdArray.contains(list.get(positionx).getAd_req_position())) {
+                            if (nativeGoogleAdArray != null
+                                    && !nativeGoogleAdArray.contains(
+                                            list.get(positionx).getAd_req_position())) {
                                 nativeGoogleAdArray.add(ad_req_position);
                             }
                             nativeGoogleAdList.add(flipGoogleNativeAds);
@@ -4697,9 +4901,6 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
             no_article_message = "Please wait while loading ...";
             isFromLocalArticles = false;
             category_id = cat;
-            synchronized (nativeGoogleAdListLock) {
-                nativeGoogleAdList = new ArrayList<>();
-            }
             nativeFBAdList = new ArrayList<>();
             try {
                 if (mFlipView != null) {
@@ -6761,7 +6962,42 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
             }
         } catch (Exception ignored) {
         }
+        try {
+            if (mFlipView != null
+                    && mFlipView.isFlipAnimating()
+                    && adapter != null
+                    && adapter.isFeedAdSeat(positionx)) {
+                adapter.showFlipAdMediaCovers(mFlipView);
+            }
+        } catch (Exception ignored) {
+        }
     }
+
+    /** Cover Google native video on buffered ad pages when a flip involves an ad seat. */
+    private void maybeShowAdFlipMediaCovers(int fromListIndex, int toListIndex) {
+        try {
+            if (adapter == null || mFlipView == null || !mFlipView.isFlipAnimating()) {
+                return;
+            }
+            boolean fromAd = adapter.isFeedAdSeat(fromListIndex);
+            boolean toAd = adapter.isFeedAdSeat(toListIndex);
+            if (!fromAd && !toAd) {
+                return;
+            }
+            adapter.showFlipAdMediaCovers(mFlipView);
+        } catch (Exception ignored) {
+        }
+    }
+
+    private void hideAdFlipMediaCoversAfterSettle() {
+        try {
+            if (adapter != null && mFlipView != null) {
+                adapter.hideFlipAdMediaCovers(mFlipView);
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
     /**
      * Mid-flip pause: stop audible playback only. No seek/stop/release (janks 3D flip).
      * Full cleanup after settle via {@link #teardownFlipVideoPlayers()}.
@@ -6934,6 +7170,22 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
         showLog("OnFlipCompletedListener:::::::::");
         try {
             FlipAdWorkGate.setFlipAnimating(false);
+            hideAdFlipMediaCoversAfterSettle();
+            final int settled = positionx;
+            v.postDelayed(
+                    () -> {
+                        try {
+                            if (isFinishing() || isDestroyed() || adapter == null || mFlipView == null) {
+                                return;
+                            }
+                            if (mFlipView.isFlipAnimating()) {
+                                return;
+                            }
+                            adapter.resumeNativeAdVideoOnVisibleSeat(settled);
+                        } catch (Exception ignored) {
+                        }
+                    },
+                    FlipAdWorkGate.SETTLE_GRACE_MS);
             v.postDelayed(this::flushDeferredAdapterRefresh, FlipAdWorkGate.SETTLE_GRACE_MS);
         } catch (Exception ignored) {
         }
@@ -7810,6 +8062,18 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
 
     }
 
+    private boolean isListAllArticlesCallInflight() {
+        return listAllArticlesCall != null
+                && !listAllArticlesCall.isCanceled()
+                && isApiRequested;
+    }
+
+    private void releaseListAllArticlesCallIfFinished(@Nullable Call<?> call) {
+        if (call != null && listAllArticlesCall == call) {
+            listAllArticlesCall = null;
+        }
+    }
+
     private void cancelListAllArticlesCall() {
         try {
             if (listAllArticlesCall != null && !listAllArticlesCall.isCanceled()) {
@@ -8444,6 +8708,7 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
                         public void onResponse(
                                 Call<PublicEdgeFeedResponse> call,
                                 Response<PublicEdgeFeedResponse> response) {
+                            try {
                             if (gen != listAllArticlesGen || isFinishing() || isDestroyed()) {
                                 return;
                             }
@@ -8579,11 +8844,15 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
                                             getApplicationContext(), category_id));
                             enqueueListAllArticlesOrigin(
                                     category_id, reqPos, gen, true);
+                            } finally {
+                                releaseListAllArticlesCallIfFinished(call);
+                            }
                         }
 
                         @Override
                         public void onFailure(
                                 Call<PublicEdgeFeedResponse> call, Throwable t) {
+                            try {
                             if (gen != listAllArticlesGen) {
                                 return;
                             }
@@ -8668,6 +8937,9 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
                                             getApplicationContext(), category_id));
                             enqueueListAllArticlesOrigin(
                                     category_id, reqPos, gen, true);
+                            } finally {
+                                releaseListAllArticlesCallIfFinished(call);
+                            }
                         }
                     });
                 if (edgeCall != null) {
@@ -8886,6 +9158,7 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
                                 public void onResponse(
                                         Call<PublicEdgeFeedResponse> call,
                                         Response<PublicEdgeFeedResponse> response) {
+                                    try {
                                     if (gen != listAllArticlesGen || isFinishing() || isDestroyed()) {
                                         return;
                                     }
@@ -8922,11 +9195,15 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
                                             "flash public edge miss — List_All_Articles fallback");
                                     enqueueListAllArticlesOrigin(
                                             category_id, reqPos, gen, true);
+                                    } finally {
+                                        releaseListAllArticlesCallIfFinished(call);
+                                    }
                                 }
 
                                 @Override
                                 public void onFailure(
                                         Call<PublicEdgeFeedResponse> call, Throwable t) {
+                                    try {
                                     if (gen != listAllArticlesGen) {
                                         return;
                                     }
@@ -8934,6 +9211,9 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
                                             "flash public edge failure — List_All_Articles fallback");
                                     enqueueListAllArticlesOrigin(
                                             category_id, reqPos, gen, true);
+                                    } finally {
+                                        releaseListAllArticlesCallIfFinished(call);
+                                    }
                                 }
                             });
             if (edgeCall != null) {
@@ -8988,24 +9268,32 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
             otp_generation.enqueue(new Callback<EncreptionRequest>() {
                 @Override
                 public void onResponse(Call<EncreptionRequest> call, Response<EncreptionRequest> response) {
-                    if (gen != listAllArticlesGen || isFinishing() || isDestroyed()) {
-                        return;
+                    try {
+                        if (gen != listAllArticlesGen || isFinishing() || isDestroyed()) {
+                            return;
+                        }
+                        if (call != null && call.isCanceled()) {
+                            return;
+                        }
+                        convertListOfArticles(response, reqPos);
+                    } finally {
+                        releaseListAllArticlesCallIfFinished(call);
                     }
-                    if (call != null && call.isCanceled()) {
-                        return;
-                    }
-                    convertListOfArticles(response, reqPos);
                 }
 
                 @Override
                 public void onFailure(Call<EncreptionRequest> call, Throwable t) {
-                    if (gen != listAllArticlesGen) {
-                        return;
-                    }
-                    if (reqPos == 3) {
-                        clearPaginationInFlight();
-                    } else {
-                        isApiRequested = false;
+                    try {
+                        if (gen != listAllArticlesGen) {
+                            return;
+                        }
+                        if (reqPos == 3) {
+                            clearPaginationInFlight();
+                        } else {
+                            isApiRequested = false;
+                        }
+                    } finally {
+                        releaseListAllArticlesCallIfFinished(call);
                     }
                 }
             });
@@ -10267,6 +10555,7 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
         } catch (Exception ignored) {
         }
         final int settledFrom = positionx;
+        maybeShowAdFlipMediaCovers(settledFrom, position);
         try {
             if (view == mFlipView && adScreenArticleOverlay != null && adScreenArticleOverlay.isShowing()) {
                 if (position != settledFrom) {
@@ -10316,6 +10605,7 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
         showLog("onFlippedToPage1:::");
         try {
             FlipAdWorkGate.setFlipAnimating(false);
+            hideAdFlipMediaCoversAfterSettle();
             flushDeferredAdapterRefresh();
         } catch (Exception ignored) {
         }
@@ -10506,6 +10796,12 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
             scheduleFlipVideoTeardownAfterSettle();
         } catch (Exception ignored) {
         }
+        try {
+            if (adapter != null) {
+                adapter.resumeNativeAdVideoOnVisibleSeat(positionx);
+            }
+        } catch (Exception ignored) {
+        }
 
     }
 
@@ -10513,6 +10809,7 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
 
     @Override
     public void onDestroy() {
+        cancelInstallNotificationPermissionFallback();
         cancelAdSeatStayRefresh();
         synchronized (feedNativeAdSeatsInFlight) {
             feedNativeAdSeatsInFlight.clear();
@@ -10624,6 +10921,12 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
                 }
                 nativeFBAdList.clear();
             }
+            if (nativeGoogleAdArray != null) {
+                nativeGoogleAdArray.clear();
+            }
+            if (nativeFBAdArray != null) {
+                nativeFBAdArray.clear();
+            }
         } catch (Exception ignored) {
         }
     }
@@ -10704,6 +11007,13 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
                     ensureNotificationPrefAlignedWithSystem(true);
                     notificationSoftAllowSettledThisOpen = false;
                 }
+            } else if (postNotifPermissionHandledThisResume) {
+                // OS sheet result ran before this resume — do not re-prompt or reset guards.
+                postNotifPermissionHandledThisResume = false;
+                expectNotifSettingsOrPermReturn = false;
+            } else if (expectNotifSettingsOrPermReturn) {
+                // Still on permission / Settings handoff — wait for result callback.
+                askOnOpenHandledThisResume = true;
             } else {
                 expectNotifSettingsOrPermReturn = false;
                 askOnOpenHandledThisResume = false;
@@ -12524,9 +12834,6 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
             no_article_message = "Please wait while loading ...";
             isFromLocalArticles = false;
             category_id = 0;
-            synchronized (nativeGoogleAdListLock) {
-                nativeGoogleAdList = new ArrayList<>();
-            }
             nativeFBAdList = new ArrayList<>();
             try {
                 if (mFlipView != null) {
@@ -12768,6 +13075,10 @@ public class HomePage extends AppCompatActivity implements FlipperAdapter.Callba
             if (homeFeedReveal != null) {
                 homeFeedReveal.stop(true, null);
             }
+            if (list != null && !list.isEmpty() && layout_with_data != null) {
+                layout_with_data.setVisibility(View.VISIBLE);
+            }
+            maybeRequestInstallNotificationPermissionAfterFeedReveal();
         } catch (Exception ignored) {
         }
     }

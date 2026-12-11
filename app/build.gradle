@@ -136,8 +136,8 @@ android {
         // 632: Play Console GMA — play-services-ads 24.9.0 + Meta mediation 6.21.0.0
         // 637: Play rebuild — origin/main prod (through 632) + ads/FCM/crash guards from local WIP
         // 640: consolidate fixes — Way2 native ads, FCM sync, category/crash, TTS, cricket, WhatsApp 7993531666
-        versionCode 642
-        versionName "3.42.157"
+        versionCode 644
+        versionName "3.42.159"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         renderscriptTargetApi 33
         renderscriptSupportModeEnabled true

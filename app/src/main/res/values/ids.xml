@@ -22,6 +22,8 @@
     <item name="tag_ad_recommended_top_gap" type="id" />
     <!-- identityHashCode of NativeAd last bound into fl_adplaceholder (rebind dedupe) -->
     <item name="tag_ad_painted_native_id" type="id" />
+    <!-- Black ViewOverlay on fl_adplaceholder during FlipView animation -->
+    <item name="tag_ad_flip_media_cover" type="id" />
     <!-- Exo Way2 scrub: TRUE while user is dragging the red progress line -->
     <item name="exo_scrub_time_scrubbing" type="id" />
     <!-- Multi-image gallery: swipe-left coach session on ViewPager -->

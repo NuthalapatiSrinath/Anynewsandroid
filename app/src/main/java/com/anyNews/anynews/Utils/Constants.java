@@ -141,6 +141,9 @@ public class Constants {
     /** Admin: ask OS notification permission on every app open while ON (default false). */
     public static String PROMPT_NOTIFICATIONS_ON_OPEN = "prompt_notifications_on_open";
 
+    /** Client weekly cadence: last time we showed install/weekly or shared reprompt UI (epoch ms). */
+    public static String LAST_NOTIF_WEEKLY_PROMPT_MS = "last_notif_weekly_prompt_ms";
+
     public static String WalletAmount = "Wallet_Amount" ;
 
     public static String Email = "Email";

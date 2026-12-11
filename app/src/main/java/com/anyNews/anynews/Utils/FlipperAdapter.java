@@ -821,6 +821,7 @@ public class FlipperAdapter extends BaseAdapter implements YouTubePlayer.OnIniti
         placeholder.setTag(R.id.tag_ad_seat_feed_index, null);
         placeholder.setVisibility(View.INVISIBLE);
         placeholder.setBackground(null);
+        hideAdsScreenFlipMediaCover(placeholder);
     }
 
     /** Add native card before removing the prior child to avoid a blank frame mid-flip. */
@@ -10117,6 +10118,122 @@ public class FlipperAdapter extends BaseAdapter implements YouTubePlayer.OnIniti
         tryStartNativeAdVideoPlayback(nativeAd);
     }
 
+    /** Overlay on ad MediaView while FlipView is mid-gesture (blocks surface flash). */
+    public void showFlipAdMediaCovers(@Nullable ViewGroup flipRoot) {
+        if (flipRoot == null) {
+            return;
+        }
+        try {
+            for (int i = 0; i < flipRoot.getChildCount(); i++) {
+                showAdsScreenFlipMediaCover(flipRoot.getChildAt(i));
+            }
+        } catch (Exception e) {
+            showLog("showFlipAdMediaCovers: " + e.getMessage());
+        }
+    }
+
+    public void hideFlipAdMediaCovers(@Nullable ViewGroup flipRoot) {
+        if (flipRoot == null) {
+            return;
+        }
+        try {
+            for (int i = 0; i < flipRoot.getChildCount(); i++) {
+                hideAdsScreenFlipMediaCover(flipRoot.getChildAt(i));
+            }
+        } catch (Exception e) {
+            showLog("hideFlipAdMediaCovers: " + e.getMessage());
+        }
+    }
+
+    private static void showAdsScreenFlipMediaCover(@Nullable View adsScreenRoot) {
+        if (adsScreenRoot == null || !viewHasAdsScreenChrome(adsScreenRoot)) {
+            return;
+        }
+        View phRaw = adsScreenRoot.findViewById(R.id.fl_adplaceholder);
+        if (!(phRaw instanceof FrameLayout)) {
+            return;
+        }
+        final FrameLayout placeholder = (FrameLayout) phRaw;
+        if (placeholder.getVisibility() != VISIBLE || placeholder.getChildCount() <= 0) {
+            return;
+        }
+        final View cover = obtainFlipMediaCoverView(placeholder);
+        Runnable attach =
+                () -> {
+                    if (placeholder.getVisibility() != VISIBLE || placeholder.getChildCount() <= 0) {
+                        return;
+                    }
+                    layoutFlipMediaCover(placeholder, cover);
+                    if (cover.getParent() == null) {
+                        placeholder.getOverlay().add(cover);
+                    }
+                    cover.setVisibility(VISIBLE);
+                };
+        if (placeholder.getWidth() > 0 && placeholder.getHeight() > 0) {
+            attach.run();
+        } else {
+            placeholder.post(attach);
+        }
+    }
+
+    private static void hideAdsScreenFlipMediaCover(@Nullable View adsScreenRoot) {
+        if (adsScreenRoot == null) {
+            return;
+        }
+        View phRaw = adsScreenRoot.findViewById(R.id.fl_adplaceholder);
+        if (!(phRaw instanceof FrameLayout)) {
+            return;
+        }
+        hideAdsScreenFlipMediaCover((FrameLayout) phRaw);
+    }
+
+    private static void hideAdsScreenFlipMediaCover(@NonNull FrameLayout placeholder) {
+        Object tagged = placeholder.getTag(R.id.tag_ad_flip_media_cover);
+        if (!(tagged instanceof View)) {
+            return;
+        }
+        View cover = (View) tagged;
+        try {
+            placeholder.getOverlay().remove(cover);
+        } catch (Exception ignored) {
+        }
+        cover.setVisibility(GONE);
+    }
+
+    @NonNull
+    private static View obtainFlipMediaCoverView(@NonNull FrameLayout placeholder) {
+        Object tagged = placeholder.getTag(R.id.tag_ad_flip_media_cover);
+        if (tagged instanceof View) {
+            return (View) tagged;
+        }
+        View cover = new View(placeholder.getContext());
+        cover.setBackgroundColor(android.graphics.Color.TRANSPARENT);
+        cover.setClickable(false);
+        cover.setFocusable(false);
+        placeholder.setTag(R.id.tag_ad_flip_media_cover, cover);
+        return cover;
+    }
+
+    private static void layoutFlipMediaCover(@NonNull FrameLayout placeholder, @NonNull View cover) {
+        int w = placeholder.getWidth();
+        int h = placeholder.getHeight();
+        if (w <= 0 || h <= 0) {
+            return;
+        }
+        int widthSpec = View.MeasureSpec.makeMeasureSpec(w, View.MeasureSpec.EXACTLY);
+        int heightSpec = View.MeasureSpec.makeMeasureSpec(h, View.MeasureSpec.EXACTLY);
+        cover.measure(widthSpec, heightSpec);
+        cover.layout(0, 0, w, h);
+        ViewGroup.LayoutParams lp = cover.getLayoutParams();
+        if (lp == null) {
+            cover.setLayoutParams(new FrameLayout.LayoutParams(w, h));
+        } else {
+            lp.width = w;
+            lp.height = h;
+            cover.setLayoutParams(lp);
+        }
+    }
+
     /**
      * Soft leave-ad hook (fat had empty gesture + settle destroy). Lean: mute native
      * + tear down VAST so audio cannot continue after flip-away.
@@ -10138,7 +10255,9 @@ public class FlipperAdapter extends BaseAdapter implements YouTubePlayer.OnIniti
         } catch (Exception ignored) {
         }
         if (isGoogleAdSeatAt(currentPage)) {
-            resumeNativeAdVideoOnVisibleSeat(currentPage);
+            if (!FlipAdWorkGate.isFlipAnimating()) {
+                resumeNativeAdVideoOnVisibleSeat(currentPage);
+            }
         } else if (!FlipAdWorkGate.shouldDeferAdWork()) {
             muteActiveNativeAdAudio();
         }
